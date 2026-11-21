@@ -948,7 +948,7 @@ function videoIdFromStoredUrl2(url) {
     }
     function saveRange() {
       try {
-        chrome.storage.session.set({
+        chrome.storage.local.set({
           fromDateText: $("fromDateText").value,
           tillDateText: $("tillDateText").value
         });
@@ -960,7 +960,7 @@ function videoIdFromStoredUrl2(url) {
     }
     async function loadSavedRange() {
       try {
-        const bag = await chrome.storage.session.get({ fromDateText: "", tillDateText: "" });
+        const bag = await chrome.storage.local.get({ fromDateText: "", tillDateText: "" });
         if ($("fromDateText")) $("fromDateText").value = bag.fromDateText || "";
         if ($("tillDateText")) $("tillDateText").value = bag.tillDateText || "";
       } catch (_) {}
