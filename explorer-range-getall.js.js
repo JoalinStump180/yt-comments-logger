@@ -532,11 +532,20 @@ function videoIdFromStoredUrl2(url) {
       const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
       const fromMs = parseRangeDateTime($("fromDateText").value);
       const tillMs = parseRangeDateTime($("tillDateText").value, true);
-      const inDateRange = (r) => {
+      if (0) const inDateRange = (r) => {
         const stamp = parseRangeDateTime(`${String(r.date || "").trim()} ${String(r.time || "00:00").trim()}`);
         if (!Number.isFinite(stamp)) return false;
         return (!Number.isFinite(fromMs) || stamp >= fromMs) && (!Number.isFinite(tillMs) || stamp <= tillMs);
       };
+      
+      //Inside seek(q), update inDateRange so manually appended rows aren't filtered out if you currently have a narrower fromDateText / tillDateText set:
+
+    const inDateRange = (r) => {
+      if (r && r.id != null && manuallyAppendedIds.has(r.id)) return true;
+      const stamp = parseRangeDateTime(`${String(r.date || "").trim()} ${String(r.time || "00:00").trim()}`);
+      if (!Number.isFinite(stamp)) return false;
+      return (!Number.isFinite(fromMs) || stamp >= fromMs) && (!Number.isFinite(tillMs) || stamp <= tillMs);
+    };
       let hitRows = sourceRows.filter((r) => inDateRange(r) && matchRow(r, q));
       matched = q && $("showNonHitItems").checked
         ? sourceRows.filter((r) => inDateRange(r) && matchRow(r, ""))
@@ -643,6 +652,18 @@ function videoIdFromStoredUrl2(url) {
             () => ({ error: null }),
             (error) => ({ error })
           );
+          
+          
+          
+                  const recent = await getRecent(PAGE);
+        if (run !== loadRun) return;
+        rows = recent;
+        seek($("q").value.trim().toLowerCase());
+        setSeek(0, "Recent rows · loading full history…");
+        $("status").textContent = recent.length
+          ? (shown + " of " + matched.length + " recent rows shown · loading full history…")
+          : "Checking history…";
+
           const all = await getAll();
           if (run !== loadRun) return;
           rows = all;
@@ -1062,7 +1083,7 @@ function videoIdFromStoredUrl2(url) {
     let searchTimer = null;
     $("q").addEventListener("input", () => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => seek($("q").value.trim().toLowerCase()), 80);
+      searchTimer = setTimeout(() => seek($("q").value.trim().toLowerCase()), 800);
     });
     // Save a completed pattern on Enter or when the search box loses focus,
     // rather than saving every intermediate keystroke as a separate pattern.
@@ -1557,3 +1578,267 @@ function videoIdFromStoredUrl2(url) {
     });
   });
 })();
+
+
+
+
+
+
+
+
+
+
+
+
+async function queryRecordsRange(fromMs, tillMs) {
+  const key = rangeKey(fromMs, tillMs);
+  const db = await openDb();
+  const list = await new Promise((resolve, reject) => {
+    const store = db.transaction(STORE, "readonly").objectStore(STORE);
+    if (key && !store.indexNames.contains("byCreatedAt")) {
+      reject(new Error('Date-range query requires the "records.byCreatedAt" index.'));
+      return;
+    }
+    const source = key ? store.index("byCreatedAt") : store;
+    const req = key ? source.getAll(key) : store.getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+  return list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+async function appendCommentsRange(fromMs, tillMs) {
+  const key = rangeKey(fromMs, tillMs);
+  const db = await openDb();
+  const list = await new Promise((resolve, reject) => {
+    const store = db.transaction(COMMENT_STORE, "readonly").objectStore(COMMENT_STORE);
+    if (key && !store.indexNames.contains("byCreatedAt")) {
+      reject(new Error('Date-range query requires the "comments.byCreatedAt" index.'));
+      return;
+    }
+    const source = key ? store.index("byCreatedAt") : store;
+    const req = key ? source.getAll(key) : store.getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+
+  for (const c of list) {
+    const bag = c.recycled ? recycledByVideo : commentsByVideo;
+    const existingList = bag.get(c.videoId) || [];
+    const keyId = commentIdentityKey(c);
+    const alreadyThere = keyId
+      ? existingList.some((x) => commentIdentityKey(x) === keyId)
+      : existingList.includes(c);
+    if (!alreadyThere) {
+      existingList.push(c);
+      bag.set(c.videoId, existingList);
+    }
+  }
+  for (const bag of [commentsByVideo, recycledByVideo]) {
+    for (const arr of bag.values()) {
+      arr.sort((a, b) => (a.localIndex || a.createdAt || 0) - (b.localIndex || b.createdAt || 0));
+      arr.forEach((c, i) => { if (!c.localIndex) c.localIndex = i + 1; });
+    }
+  }
+}
+
+async function appendEarlierRange(earlierFromStr, earlierTillStr = "") {
+  const fromMs = parseRangeDateTime(earlierFromStr, false);
+  const tillMs = parseRangeDateTime(earlierTillStr, true);
+  if (!Number.isFinite(fromMs) && !Number.isFinite(tillMs)) return;
+
+  const extra = await queryRecordsRange(
+    Number.isFinite(fromMs) ? fromMs : null,
+    Number.isFinite(tillMs) ? tillMs : null
+  );
+
+  const seenIds = new Set(rows.map((r) => r.id));
+  let addedCount = 0;
+  for (const r of extra) {
+    if (r.id != null && seenIds.has(r.id)) continue;
+    if (r.id != null) seenIds.add(r.id);
+    rows.push(r);
+    addedCount++;
+  }
+
+  rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  if (includeComments) {
+    await appendCommentsRange(
+      Number.isFinite(fromMs) ? fromMs : null,
+      Number.isFinite(tillMs) ? tillMs : null
+    );
+  }
+
+  // Note: seek() checks inDateRange(r) against $("fromDateText") / $("tillDateText").
+  // If those inputs currently restrict to a newer window, widen $("fromDateText")
+  // or bypass inDateRange for manually appended rows so they aren't filtered out.
+  seek($("q").value.trim().toLowerCase());
+  $("status").textContent = `Appended ${addedCount} earlier rows (${rows.length} total in memory)`;
+}
+
+
+
+
+const manuallyAppendedIds = new Set();
+let loadingEarlierBatch = false;
+
+function recordTimestampMs(row) {
+  if (!row) return NaN;
+  if (typeof row.createdAt === "number" && Number.isFinite(row.createdAt)) {
+    return row.createdAt;
+  }
+  if (row.createdAt) {
+    const parsed = Date.parse(row.createdAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const dt = [String(row.date || "").trim(), String(row.time || "00:00").trim()]
+    .filter(Boolean)
+    .join(" ");
+  return parseRangeDateTime(dt, false);
+}
+
+function earliestLoadedTimestampMs() {
+  let minMs = Infinity;
+  for (const r of rows) {
+    const ms = recordTimestampMs(r);
+    if (Number.isFinite(ms) && ms < minMs) minMs = ms;
+  }
+  return Number.isFinite(minMs) ? minMs : NaN;
+}
+
+async function fetchEarlierRecords(beforeMs, limit = 5000) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readonly");
+    const store = tx.objectStore(STORE);
+    if (!store.indexNames.contains("byCreatedAt")) {
+      reject(new Error('Earlier-batch query requires the "records.byCreatedAt" index.'));
+      return;
+    }
+    const index = store.index("byCreatedAt");
+    const range = Number.isFinite(beforeMs) ? IDBKeyRange.upperBound(beforeMs, true) : null;
+    const req = index.openCursor(range, "prev");
+    const out = [];
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor || out.length >= limit) {
+        resolve(out);
+        return;
+      }
+      out.push(cursor.value);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function fetchEarlierComments(beforeMs) {
+  if (!Number.isFinite(beforeMs)) return;
+  const db = await openDb();
+  const list = await new Promise((resolve, reject) => {
+    const tx = db.transaction(COMMENT_STORE, "readonly");
+    const store = tx.objectStore(COMMENT_STORE);
+    if (!store.indexNames.contains("byCreatedAt")) {
+      resolve([]);
+      return;
+    }
+    const req = store.index("byCreatedAt").openCursor(IDBKeyRange.upperBound(beforeMs, true), "prev");
+    const out = [];
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) {
+        resolve(out);
+        return;
+      }
+      out.push(cursor.value);
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+    tx.onerror = () => reject(tx.error);
+  });
+
+  for (const c of list) {
+    const bag = c.recycled ? recycledByVideo : commentsByVideo;
+    const arr = bag.get(c.videoId) || [];
+    const key = commentIdentityKey(c);
+    const exists = key
+      ? arr.some((item) => commentIdentityKey(item) === key)
+      : arr.includes(c);
+    if (!exists) {
+      arr.push(c);
+      bag.set(c.videoId, arr);
+    }
+  }
+  for (const bag of [commentsByVideo, recycledByVideo]) {
+    for (const arr of bag.values()) {
+      arr.sort((a, b) => (a.localIndex || a.createdAt || 0) - (b.localIndex || b.createdAt || 0));
+      arr.forEach((c, i) => { if (!c.localIndex) c.localIndex = i + 1; });
+    }
+  }
+}
+
+async function appendEarlierBatch(limit = 5000) {
+  if (loadingEarlierBatch) return;
+  loadingEarlierBatch = true;
+  try {
+    if (!rows.length) {
+      await refresh();
+      return;
+    }
+    const anchorMs = earliestLoadedTimestampMs();
+    if (!Number.isFinite(anchorMs)) {
+      $("status").textContent = "Could not determine earliest loaded timestamp.";
+      return;
+    }
+
+    $("status").textContent = `Loading up to ${limit} earlier records…`;
+    const older = await fetchEarlierRecords(anchorMs, limit);
+
+    const seenIds = new Set(rows.map((r) => r.id));
+    let added = 0;
+    for (const r of older) {
+      if (r.id != null && seenIds.has(r.id)) continue;
+      if (r.id != null) {
+        seenIds.add(r.id);
+        manuallyAppendedIds.add(r.id);
+      }
+      rows.push(r);
+      added++;
+    }
+
+    rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+    if (includeComments) {
+      await fetchEarlierComments(anchorMs);
+    }
+
+    seek($("q").value.trim().toLowerCase());
+    $("status").textContent = `Appended ${added} earlier records (${rows.length} total loaded)`;
+  } catch (err) {
+    $("status").textContent = "Earlier batch load failed: " + (err && err.message ? err.message : String(err));
+  } finally {
+    loadingEarlierBatch = false;
+  }
+}
+
+document.addEventListener("keydown", function (e) {
+  // Ctrl+8 → append up to 5000 earlier records relative to the earliest loaded row
+  if (e.ctrlKey && e.key === "8" && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    void appendEarlierBatch(5000);
+  }
+});
+
+
+
+
+
+
+
+
+
+
+
+ 
