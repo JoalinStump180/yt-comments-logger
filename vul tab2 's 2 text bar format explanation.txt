@@ -1,0 +1,9 @@
+  'Actually retain per day + same canonical URL' text bar 's format be: 
+3:2  -- 3 means , the first 3 slot are recorded and stabled , and the 2 means the next 2 slots are records and updated only the fly , if there is new page of the same canon'd url. 
+
+ 
+'For each day + same canonical URL, show newest' 's format be: 
+ say 2:1  -- means :  for the first stable 3 items  ,display the newer 2 items ,and for the on-the-fly 2 items ,disp the newer 1 item
+
+
+for each bar , if the 2nd field is missing , just let it be 0 (no disp these group if items)
