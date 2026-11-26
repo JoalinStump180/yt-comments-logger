@@ -1,0 +1,21 @@
+const openTabBtn = r.url
+  ? ` <button type="button" class="open-tab-btn" data-url="${esc(r.url)}" title="Open in new tab" aria-label="Open in new tab">¨J</button>`
+  : "";
+const titleCell = canEditTitle && editingTitleId === r.id
+  ? `<div class="title-editor"><textarea class="title-edit-input" data-title-id="${r.id}" rows="3">${esc(shownTitle)}</textarea><div class="title-edit-actions"><button type="button" class="title-save" data-title-id="${r.id}">Save</button><button type="button" class="title-cancel" data-title-id="${r.id}">Cancel</button></div></div>`
+  : `<span class="title-text">${esc(shownTitle)}</span>${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">?</button>` : ""}${openTabBtn}`;
+```
+
+### 2. Handle `.open-tab-btn` in the `#tbody` Click Listener
+Place this inside `$("tbody").addEventListener("click", async (e) => { ... })` before `const tr = e.target.closest("tr[data-id]");` so clicking `¨J` opens the URL without changing `selectedId` or re-rendering `#tbody`[cite: 1]:
+
+```js
+const openTab = e.target.closest(".open-tab-btn");
+if (openTab) {
+  e.stopPropagation();
+  const url = openTab.dataset.url || "";
+  if (/^https?:\/\//i.test(url)) {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+  return;
+}

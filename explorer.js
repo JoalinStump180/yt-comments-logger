@@ -92,8 +92,9 @@ function videoIdFromStoredUrl2(url) {
     }
     async function addRecord(record) {
       if (await pairExists(record.url, record.comments)) return false;
-      await withStore("readwrite", (store) => store.add(record));
-      return true;
+      const bag = await chrome.storage.local.get({ dailyUrlRetentionLimit: "2:1" });
+      const addedId = await addRecordWithDailyUrlLimit(record, bag.dailyUrlRetentionLimit);
+      return addedId != null;
     }
     async function deleteRecord(id) {
       return withStore("readwrite", (store) => store.delete(id));
@@ -449,6 +450,64 @@ function videoIdFromStoredUrl2(url) {
       });
     }
 
+    // Shared canonical URL rule: the display/export cap and the actual storage
+    // retention cap must group URLs identically.
+    function canonicalUrlForDailyExport(rawUrl) {
+      return canonicalUrlForDailyLimit(rawUrl);
+    }
+
+    // Parse a stable:fly setting. Missing second field is explicitly zero.
+    function parseStableFlySetting(value) {
+      if (typeof value === "number" && Number.isFinite(value)) return { stable: 0, fly: Math.max(0, Math.floor(value)) };
+      const raw = String(value == null ? "" : value).trim();
+      if (!raw) return { stable: 0, fly: 0 };
+      const parts = raw.split(":", 2);
+      const parse = v => /^\d+$/.test(String(v || "").trim()) ? Math.max(0, Number(v)) : 0;
+      return { stable: parse(parts[0]), fly: parse(parts.length > 1 ? parts[1] : "0") };
+    }
+
+    // Display/export filter: classify chronologically into the first N stable
+    // rows and the remaining rolling fly rows, then select newest within each.
+    // This never changes IndexedDB.
+    function limitNewestPerUrlPerDay(list, setting, retentionSetting, classificationRows = list) {
+      const displayLimits = parseStableFlySetting(setting);
+      const retentionLimits = parseStableFlySetting(retentionSetting);
+      const groups = new Map();
+      const keepUnkeyed = [];
+      const timestampOf = (r) => {
+        const createdAt = Number(r.createdAt);
+        if (Number.isFinite(createdAt) && createdAt > 0) return createdAt;
+        const parsed = Date.parse(`${String(r.date || "").trim()}T${String(r.time || "00:00").trim()}`);
+        return Number.isFinite(parsed) ? parsed : -Infinity;
+      };
+      for (const r of classificationRows || []) {
+        const url = canonicalUrlForDailyExport(r.url);
+        if (!url) { keepUnkeyed.push(r); continue; }
+        const day = String(r.date || "").trim() || (() => {
+          const ts = timestampOf(r);
+          if (!Number.isFinite(ts)) return "";
+          const d = new Date(ts);
+          return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        })();
+        const key = JSON.stringify([day, url]);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(r);
+      }
+      const winners = new Set(keepUnkeyed);
+      for (const group of groups.values()) {
+        group.sort((a, b) => {
+          const delta = timestampOf(a) - timestampOf(b);
+          return delta || Number(a.id || 0) - Number(b.id || 0);
+        });
+        const stable = group.slice(0, retentionLimits.stable);
+        const fly = group.slice(retentionLimits.stable);
+        const stableShown = displayLimits.stable > 0 ? stable.slice(-displayLimits.stable) : [];
+        const flyShown = displayLimits.fly > 0 ? fly.slice(-displayLimits.fly) : [];
+        for (const r of [...stableShown, ...flyShown]) winners.add(r);
+      }
+      return (list || []).filter(r => winners.has(r));
+    }
+
     const listWrap = document.querySelector(".listwrap");
     let lazyNoHitObserver = null;
     let matchedById = new Map();
@@ -521,7 +580,7 @@ function videoIdFromStoredUrl2(url) {
       const canEditTitle = filter !== "diagnostic";
       const titleCell = canEditTitle && editingTitleId === r.id
         ? `<div class="title-editor"><textarea class="title-edit-input" data-title-id="${r.id}" rows="3">${esc(shownTitle)}</textarea><div class="title-edit-actions"><button type="button" class="title-save" data-title-id="${r.id}">Save</button><button type="button" class="title-cancel" data-title-id="${r.id}">Cancel</button></div></div>`
-        : `<span class="title-text">${esc(shownTitle)}</span>${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">✎</button>` : ""}`;
+        : `${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">✎</button>` : ""}<span class="title-text">${esc(shownTitle)}</span>`;
       return `<tr data-id="${r.id}" class="${r.id===selectedId?"sel":""} ${selectedRows.has(r.id)?"row-sel":""} ${isSearchHit?"search-hit-row":"search-non-hit"}">
           <td>${esc(r.date)}</td>
           <td>${esc(r.time)}</td>
@@ -666,6 +725,13 @@ function videoIdFromStoredUrl2(url) {
       if (filter !== "diagnostic") {
         matched = onlyNewestTitlePerDay(matched);
         hitRows = onlyNewestTitlePerDay(hitRows);
+
+        // Apply the Tab 2 URL/day limit to the on-screen list and hit navigation.
+        // This is a display filter only; rows in IndexedDB remain intact.
+        const newestLimit = readNewestPerUrlDayLimit();
+        const retentionLimit = String($("dailyUrlRetentionLimit")?.value ?? "2:1").trim() || "2:1";
+        matched = limitNewestPerUrlPerDay(matched, newestLimit, retentionLimit, rows);
+        hitRows = limitNewestPerUrlPerDay(hitRows, newestLimit, retentionLimit, rows);
       }
       currentHitRows = q ? hitRows : [];
       matchedById = new Map(matched.map(r => [Number(r.id), r]));
@@ -1564,6 +1630,60 @@ if (saveTitle) {
       seek($("q").value.trim().toLowerCase());
     });
 
+    // Tab 2: stable:fly display and retention settings.
+    function readNewestPerUrlDayLimit() {
+      return String($("exportNewestPerUrlDay")?.value ?? "3:2").trim() || "3:2";
+    }
+    const newestPerUrlDayInput = $("exportNewestPerUrlDay");
+    const dailyUrlRetentionInput = $("dailyUrlRetentionLimit");
+    // Load/migrate Tab 2 settings before the first refresh. The old numeric
+    // defaults (display=0 / retention=0:0) must not overwrite the new
+    // stable:fly defaults or make the middle pane appear empty.
+    const tab2SettingsReady = (async () => {
+      const bag = await chrome.storage.local.get(["newestPerUrlDayLimit", "dailyUrlRetentionLimit"]);
+
+      let displayValue;
+      if (bag.newestPerUrlDayLimit === undefined || bag.newestPerUrlDayLimit === "999999:999999" || bag.newestPerUrlDayLimit === 0) {
+        displayValue = "3:2";
+      } else if (typeof bag.newestPerUrlDayLimit === "number") {
+        displayValue = `0:${Math.max(0, Math.floor(bag.newestPerUrlDayLimit))}`;
+      } else {
+        displayValue = String(bag.newestPerUrlDayLimit || "3:2");
+      }
+
+      let retentionValue;
+      let migrateRetention = false;
+      if (bag.dailyUrlRetentionLimit === undefined || bag.dailyUrlRetentionLimit === "0:0" || bag.dailyUrlRetentionLimit === 0) {
+        retentionValue = "2:1";
+        migrateRetention = true;
+      } else if (typeof bag.dailyUrlRetentionLimit === "number") {
+        retentionValue = `0:${Math.max(0, Math.floor(bag.dailyUrlRetentionLimit))}`;
+      } else {
+        retentionValue = String(bag.dailyUrlRetentionLimit || "2:1");
+      }
+
+      newestPerUrlDayInput.value = displayValue;
+      dailyUrlRetentionInput.value = retentionValue;
+      await chrome.storage.local.set({ newestPerUrlDayLimit: displayValue, dailyUrlRetentionLimit: retentionValue });
+      // If the old unlimited default is being replaced, enforce the new actual
+      // retention policy against existing history rows as well.
+      if (migrateRetention) await applyDailyUrlRetentionLimits(retentionValue);
+    })();
+    newestPerUrlDayInput.addEventListener("input", () => {
+      const value = readNewestPerUrlDayLimit();
+      chrome.storage.local.set({ newestPerUrlDayLimit: value });
+      seek($("q").value.trim().toLowerCase());
+    });
+    dailyUrlRetentionInput.addEventListener("change", async () => {
+      const value = String(dailyUrlRetentionInput.value ?? "").trim() || "0:0";
+      const parsed = parseStableFlySetting(value);
+      const normalized = `${parsed.stable}:${parsed.fly}`;
+      dailyUrlRetentionInput.value = normalized;
+      await chrome.storage.local.set({ dailyUrlRetentionLimit: normalized });
+      await applyDailyUrlRetentionLimits(normalized);
+      await refresh();
+    });
+
     $("reloadBtn").onclick = () => refresh();
     $("newBtn").onclick = () => { setNow(); $("url").value=""; $("comments").value=""; $("dlg").classList.add("on"); };
     $("cancelBtn").onclick = () => $("dlg").classList.remove("on");
@@ -1578,7 +1698,7 @@ if (saveTitle) {
         createdAt: Date.now()
       });
       if (!added) {
-        $("status").textContent = "Skipped: URL + comment already in DB";
+        $("status").textContent = "Skipped: duplicate or excluded by the daily retention limit";
         $("dlg").classList.remove("on");
         return;
       }
@@ -1594,7 +1714,12 @@ if (saveTitle) {
     };
 
     $("exportBtn").onclick = async () => {
-      const blob = new Blob([JSON.stringify(await getAll(), null, 2)], { type: "application/json" });
+      // getAll() continues to enforce the existing From–Till calendar range.
+      const rangeRows = await getAll();
+      const limit = readNewestPerUrlDayLimit();
+      const retentionLimit = String($("dailyUrlRetentionLimit")?.value ?? "2:1").trim() || "2:1";
+      const exportRows = limitNewestPerUrlPerDay(rangeRows, limit, retentionLimit, rows);
+      const blob = new Blob([JSON.stringify(exportRows, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "visit-comment-log.json";
@@ -1932,6 +2057,11 @@ if (saveTitle) {
         const pref = await chrome.storage.local.get({ [LAZY_NO_HIT_KEY]: false });
         $("lazyNoHitItems").checked = !!pref[LAZY_NO_HIT_KEY];
       } catch (_) {}
+      try {
+        await tab2SettingsReady;
+      } catch (err) {
+        console.error("Tab 2 settings initialization failed:", err);
+      }
       await loadSavedRange();
       await refresh();
     })();

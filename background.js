@@ -143,14 +143,8 @@ async function resolveTitle(tabId) {
 }
 
 async function putRecord(record) {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    if (record.id != null) tx.objectStore(STORE).put(record);
-    else tx.objectStore(STORE).add(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  const bag = await chrome.storage.local.get({ dailyUrlRetentionLimit: "2:1" });
+  return addRecordWithDailyUrlLimit(record, bag.dailyUrlRetentionLimit);
 }
 
 async function bumpSyncCacheCount() {
@@ -345,9 +339,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     alert(`[from background.js: ]\nURL: ${message.url}\nTitle: ${message.title}`);
    
     queueManager.enqueue(async () => {
+      const { date, time } = nowParts();
       await putRecord({
-        date: message.date,
-        time: message.time,
+        // Normalize click-capture dates to the same local YYYY-MM-DD key used
+        // by navigation logging, so one calendar day is one retention group.
+        date,
+        time,
         url: message.url,
         title: message.title,
         comments: "Captured via link click",

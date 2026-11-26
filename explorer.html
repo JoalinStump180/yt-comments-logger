@@ -292,6 +292,12 @@
             <label title="When the URL or any comment field matches the search (including @uploaderID/author/channel ID), automatically unfold and show all comments for that video."><input type="checkbox" id="expandCommentsOnUrlHit" /> URL/comment hit: unfold all comments: <span id="expandCommentsOnUrlHitLabel">off</span></label>
             <label><input type="checkbox" id="dedupeCommentId" /> Comment ID once (first row): <span id="dedupeCommentIdLabel">off</span></label>
             <label><input type="checkbox" id="dedupeTitleDaily" /> Same title once each day: <span id="dedupeTitleDailyLabel">off</span></label>
+            <label title="Display/export only. Format stable:fly; each side selects the newest count from that group. A missing side is 0.">For each day + same canonical URL, show newest
+              <input type="text" id="exportNewestPerUrlDay" value="3:2" placeholder="stable:fly" style="width:76px; min-width:0;" /> (stable:fly)
+            </label>
+            <label title="Retention. The earliest N rows are stable; the newest M rows after those are rolling fly rows. Changing this setting reclassifies existing rows. Comments are not deleted.">Actually retain per day + same canonical URL
+              <input type="text" id="dailyUrlRetentionLimit" value="2:1" placeholder="stable:fly" style="width:76px; min-width:0;" /> (stable:fly)
+            </label>
             <button id="reloadBtn">Refresh</button>
             <button id="newBtn">New</button>
             <button id="delBtn">Delete</button>
