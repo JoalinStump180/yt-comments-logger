@@ -929,7 +929,8 @@ function videoIdFromStoredUrl2(url) {
     }
 
     $("tbody").addEventListener("click", async (e) => {
-      const editTitle = e.target.closest(".title-edit-btn");
+    //the original edit and control button, 
+    if (0) { const editTitle = e.target.closest(".title-edit-btn");
       if (editTitle) {
         e.stopPropagation();
         editingTitleId = Number(editTitle.dataset.titleId);
@@ -942,10 +943,62 @@ function videoIdFromStoredUrl2(url) {
       if (cancelTitle) {
         e.stopPropagation();
         editingTitleId = null;
-        seek($("q").value.trim().toLowerCase());
+       // seek($("q").value.trim().toLowerCase());
         return;
       }
-      const saveTitle = e.target.closest(".title-save");
+      }
+      const editTitle = e.target.closest(".title-edit-btn");
+      if (editTitle) {
+        e.stopPropagation();
+        const prevEditingId = editingTitleId;
+        editingTitleId = Number(editTitle.dataset.titleId);
+        const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
+
+        if (prevEditingId != null && prevEditingId !== editingTitleId) {
+          const prevRecord = sourceRows.find((item) => Number(item.id) === prevEditingId);
+          const prevRow = document.querySelector(`#tbody tr[data-id="${CSS.escape(String(prevEditingId))}"]`);
+          if (prevRecord && prevRow) {
+            const holder = document.createElement("tbody");
+            holder.innerHTML = rowHtml(prevRecord);
+            const restored = holder.querySelector(`tr[data-id="${CSS.escape(String(prevEditingId))}"]`);
+            if (restored) prevRow.replaceWith(restored);
+          }
+        }
+
+        const record = sourceRows.find((item) => Number(item.id) === editingTitleId);
+        const mainRow = document.querySelector(`#tbody tr[data-id="${CSS.escape(String(editingTitleId))}"]`);
+        if (record && mainRow) {
+          const holder = document.createElement("tbody");
+          holder.innerHTML = rowHtml(record);
+          const editorRow = holder.querySelector(`tr[data-id="${CSS.escape(String(editingTitleId))}"]`);
+          if (editorRow) mainRow.replaceWith(editorRow);
+        }
+
+        const input = document.querySelector(`.title-edit-input[data-title-id="${editingTitleId}"]`);
+        if (input) { input.focus(); input.setSelectionRange(0, input.value.length); }
+        return;
+      }
+
+      const cancelTitle = e.target.closest(".title-cancel");
+      if (cancelTitle) {
+        e.stopPropagation();
+        const id = Number(cancelTitle.dataset.titleId ?? editingTitleId);
+        editingTitleId = null;
+        const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
+        const record = sourceRows.find((item) => Number(item.id) === id);
+        const mainRow = document.querySelector(`#tbody tr[data-id="${CSS.escape(String(id))}"]`);
+        if (record && mainRow) {
+          const holder = document.createElement("tbody");
+          holder.innerHTML = rowHtml(record);
+          const restored = holder.querySelector(`tr[data-id="${CSS.escape(String(id))}"]`);
+          if (restored) mainRow.replaceWith(restored);
+        }
+        return;
+      }
+      //the original save button
+      if (0)  {
+      
+            const saveTitle = e.target.closest(".title-save");
       if (saveTitle) {
         e.stopPropagation();
         const id = Number(saveTitle.dataset.titleId);
@@ -963,6 +1016,52 @@ function videoIdFromStoredUrl2(url) {
         }
         return;
       }
+      
+      
+      
+      
+      
+      
+      }
+      
+      
+      
+const saveTitle = e.target.closest(".title-save");
+if (saveTitle) {
+  e.stopPropagation();
+  const id = Number(saveTitle.dataset.titleId);
+  const input = document.querySelector(`.title-edit-input[data-title-id="${id}"]`);
+  if (!input) return;
+  saveTitle.disabled = true;
+  try {
+    await saveCustomTitle(id, input.value);
+    editingTitleId = null;
+
+    const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
+    const record = sourceRows.find((item) => Number(item.id) === id);
+    const mainRow = document.querySelector(`#tbody tr[data-id="${CSS.escape(String(id))}"]`);
+
+    if (record && mainRow) {
+      const holder = document.createElement("tbody");
+      holder.innerHTML = rowHtml(record);
+      const updatedMain = holder.querySelector(`tr[data-id="${CSS.escape(String(id))}"]`);
+      if (updatedMain) mainRow.replaceWith(updatedMain);
+    }
+
+    if (Number(selectedId) === id) {
+      paintPreview();
+    }
+
+    $("status").textContent = "Title saved";
+  } catch (err) {
+    saveTitle.disabled = false;
+    $("status").textContent = "Title save failed: " + err;
+  }
+  return;
+}
+      
+      
+      
       if (e.target.closest(".title-edit-input")) {
         e.stopPropagation();
         return;
@@ -1043,6 +1142,25 @@ function videoIdFromStoredUrl2(url) {
       document.querySelectorAll("#tbody tr[data-id]").forEach((x) => x.classList.toggle("row-sel", selectedRows.has(Number(x.dataset.id))));
       paintPreview();
     });
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
     $("tbody").addEventListener("keydown", (e) => {
       const input = e.target.closest(".title-edit-input");
       if (!input) return;
