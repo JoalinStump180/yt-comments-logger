@@ -27,6 +27,24 @@
       width: 100%;
     }
     .toolbar-row + .toolbar-row { margin-top: 6px; }
+    .toolbar-hit-row { flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; white-space: nowrap; gap: 5px; padding: 2px 0; }
+    .toolbar-hit-row > * { flex: 0 0 auto; }
+    .toolbar-hit-row label { display:flex; align-items:center; gap:3px; white-space:nowrap; }
+    .toolbar-hit-row input[type="text"] { width: 132px; height: 23px; box-sizing:border-box; padding:0 4px; border:1px solid #adadad; font:inherit; }
+    .toolbar-hit-row button { height:23px; padding:0 6px; }
+    .toolbar-hit-row .range-clear { width:21px; padding:0; }
+    .toolbar-hit-row .range-picker { width:1px; height:1px; position:absolute; opacity:0; pointer-events:none; }
+    tr.search-non-hit { opacity:.78; }
+    tr.search-hit-row { box-shadow: inset 3px 0 #16a34a; }
+    .toolbar-hit-row input[type="range"] { width: 150px; height: 18px; margin: 0 2px; vertical-align: middle; }
+    .hit-position { min-width: 82px; color: #555; font-variant-numeric: tabular-nums; text-align: center; }
+    .no-hit-mode tbody tr:not(.cmt-row) { height: 27px; }
+    .no-hit-mode tbody tr:not(.cmt-row) td { height: 27px; max-height: 27px; box-sizing: border-box; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-top: 3px; padding-bottom: 3px; }
+    .no-hit-mode td.title-cell, .no-hit-mode .title-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    tr.lazy-placeholder { height: 27px; }
+    tr.lazy-placeholder td { height: 27px; padding: 0; border-bottom: 1px solid #eee; background: #fafafa; }
+    tr.lazy-placeholder td:first-child { border-left: 2px solid #ddd; }
+    tr.lazy-placeholder td:last-child { border-right: 2px solid #ddd; }
     .toolbar input[type="search"] {
       flex: 1;
       min-width: 160px;
@@ -65,17 +83,35 @@
     }
     .side {
       width: 180px;
+      flex: 0 0 180px;
       background: #fff;
       border-right: 1px solid #c8c8c8;
-      padding: 8px 0;
+      display: flex;
+      flex-direction: column;
+      padding: 0;
+      overflow: hidden;
     }
-    .side div {
-      padding: 6px 12px;
-      cursor: pointer;
-      user-select: none;
-    }
-    .side div:hover { background: #e5f3ff; }
-    .side .on { background: #cce8ff; }
+    .side-tab-input { position: absolute; opacity: 0; pointer-events: none; }
+    .side-tab-switch { display: flex; flex: 0 0 auto; gap: 1px; padding: 5px 4px 0; background: #f3f3f3; border-bottom: 1px solid #c8c8c8; }
+    .side-tab-switch label { flex: 1 1 0; min-width: 0; text-align: center; padding: 5px 2px; border: 1px solid #c8c8c8; border-bottom: 0; background: #e5e5e5; color: #444; cursor: pointer; user-select: none; font-size: 11px; }
+    .side-tab-panels { display: flex; flex: 1; min-height: 0; }
+    .side-tab-panel { display: none; flex: 1; min-height: 0; overflow: auto; background: #fff; padding: 8px 0; }
+    .side-tab-panel [data-filter] { display: block; padding: 6px 12px; cursor: pointer; user-select: none; }
+    .side-tab-panel [data-filter]:hover { background: #e5f3ff; }
+    .side-tab-panel [data-filter].on { background: #cce8ff; }
+    #sideTab1:checked ~ .side-tab-switch label[for="sideTab1"],
+    #sideTab2:checked ~ .side-tab-switch label[for="sideTab2"],
+    #sideTab3:checked ~ .side-tab-switch label[for="sideTab3"],
+    #sideTab4:checked ~ .side-tab-switch label[for="sideTab4"] { background: #fff; color: #111; font-weight: 600; border-top: 2px solid #2676b9; margin-top: -1px; }
+    #sideTab1:checked ~ .side-tab-panels #sidePanel1,
+    #sideTab2:checked ~ .side-tab-panels #sidePanel2,
+    #sideTab3:checked ~ .side-tab-panels #sidePanel3,
+    #sideTab4:checked ~ .side-tab-panels #sidePanel4 { display: block; }
+    .side-settings-panel { padding: 6px !important; box-sizing: border-box; }
+    .side-settings { display: flex; flex-direction: column; align-items: stretch; gap: 5px; min-width: 0; }
+    .side-settings > label { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; font-size: 11px; }
+    .side-settings > button { box-sizing: border-box; width: 100%; min-height: 25px; height: auto; padding: 3px 4px; white-space: normal; overflow-wrap: anywhere; font-size: 11px; }
+    .side-tab-placeholder { padding: 16px 10px; color: #777; font-size: 12px; }
     .main {
       flex: 1;
       display: flex;
@@ -104,6 +140,14 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    td.title-cell { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .title-text { white-space: pre-wrap; }
+    button.title-edit-btn { margin-left: 5px; padding: 0 4px; border: 1px solid #bbb; border-radius: 3px; background: #f7f7f7; cursor: pointer; vertical-align: top; }
+    button.title-edit-btn:hover { background: #e8e8e8; }
+    .title-editor { min-width: 180px; }
+    .title-edit-input { box-sizing: border-box; width: 100%; min-height: 54px; resize: vertical; font: inherit; white-space: pre-wrap; }
+    .title-edit-actions { display: flex; gap: 5px; margin-top: 3px; }
+    .title-edit-actions button { padding: 1px 7px; cursor: pointer; }
     tbody tr.sel { background: #cce8ff; }
     tbody tr:hover { background: #e5f3ff; }
     button.fold, button.selall { width: 18px; height: 18px; padding: 0; margin-right: 4px; vertical-align: middle; }
@@ -177,37 +221,78 @@
   <div class="toolbar">
     <div class="toolbar-row toolbar-search-row">
       <span class="path">extension:\visitCommentLog\records</span>
-      <input id="q" type="search" placeholder="Search date, title, url, comments..." />
+      <input id="q" autocomplete="off" type="search" placeholder="Search date, title, url, comments..." />
       <select id="recentSearches" aria-label="Recent search patterns" title="Choose a recent search pattern">
         <option value="">Recent searches (0/40)</option>
       </select>
       <span id="seek" style="min-width:110px;color:#555;">Seek 0%</span>
     </div>
-    <div class="toolbar-row toolbar-controls-row">
-      <label style="white-space:nowrap;"><input type="checkbox" id="searchInDateTime" /> in datetime</label>
-      <label style="white-space:nowrap;"><input type="checkbox" id="searchInUrl" checked /> in url</label>
-      <label style="white-space:nowrap;"><input type="checkbox" id="searchInTitle" checked /> in title</label>
-      <label style="white-space:nowrap;"><input type="checkbox" id="includeComments" /> Including comments: <span id="includeCommentsLabel">off</span></label>
-      <label style="white-space:nowrap;" title="When the URL or any comment field matches the search (including @uploaderID/author/channel ID), automatically unfold and show all comments for that video."><input type="checkbox" id="expandCommentsOnUrlHit" /> URL/comment hit: unfold all comments: <span id="expandCommentsOnUrlHitLabel">off</span></label>
-      <label style="white-space:nowrap;"><input type="checkbox" id="dedupeCommentId" /> Comment ID once (first row): <span id="dedupeCommentIdLabel">off</span></label>
-      <label style="white-space:nowrap;"><input type="checkbox" id="dedupeTitleDaily" /> Same title once each day: <span id="dedupeTitleDailyLabel">off</span></label>
-      <button id="reloadBtn">Refresh</button>
-      <button id="newBtn">New</button>
-      <button id="delBtn">Delete</button>
-      <button id="exportBtn">Export</button>
-      <button id="exportCommentsBtn">Export Comments</button>
-      <button id="importBtn">Import History</button>
-      <button id="importCommentsBtn">Import Comments</button>
-      <input id="fileInput" type="file" accept="application/json" hidden />
+    <!-- controls moved to Tab 2; file input kept hidden here -->
+    <input id="fileInput" type="file" accept="application/json" hidden />
+    <div class="toolbar-row toolbar-hit-row" id="hitNavigationRow">
+      <label title="Show records that do not match the current search, while keeping matching records highlighted"><input type="checkbox" id="showNonHitItems" /> Also display non-hit items</label>
+      <button type="button" id="prevHitBtn" title="Go to previous matching record">Prev Hit</button>
+      <button type="button" id="nextHitBtn" title="Go to next matching record">Next Hit</button>
+      <span class="hit-position" id="hitPosition" aria-live="polite">0 / 0 hits</span>
+      <input type="range" id="hitSlider" min="1" max="1" value="1" disabled title="Jump to a matching record" aria-label="Matching record position" />
+      <label title="Render non-hit row contents only when they approach the visible area"><input type="checkbox" id="lazyNoHitItems" /> Lazy-render non-hits</label>
+      <label for="fromDateText">From</label>
+      <input type="text" id="fromDateText" placeholder="YYYY-MM-DD HH:mm" title="Inclusive lower date/time boundary" />
+      <button type="button" id="fromDatePickerBtn" title="Choose start date/time">▦</button>
+      <input class="range-picker" type="datetime-local" id="fromDatePicker" tabindex="-1" />
+      <button type="button" class="range-clear" id="clearFromDate" title="Clear From">×</button>
+      <label for="tillDateText">Till</label>
+      <input type="text" id="tillDateText" placeholder="YYYY-MM-DD HH:mm" title="Inclusive upper date/time boundary" />
+      <button type="button" id="tillDatePickerBtn" title="Choose end date/time">▦</button>
+      <input class="range-picker" type="datetime-local" id="tillDatePicker" tabindex="-1" />
+      <button type="button" class="range-clear" id="clearTillDate" title="Clear Till">×</button>
     </div>
   </div>
   <div class="split">
     <aside class="side">
-      <div class="on" data-filter="all">All records</div>
-      <div data-filter="yt">YouTube URLs</div>
-      <div data-filter="other">Other URLs</div>
-      <div data-filter="recycle">Recycle box</div>
-      <div data-filter="diagnostic">Diagnostic <span id="diagnosticCount" style="float:right;color:#777"></span></div>
+      <input checked class="side-tab-input" id="sideTab1" name="sideBagTab" type="radio"/>
+      <input class="side-tab-input" id="sideTab2" name="sideBagTab" type="radio"/>
+      <input class="side-tab-input" id="sideTab3" name="sideBagTab" type="radio"/>
+      <input class="side-tab-input" id="sideTab4" name="sideBagTab" type="radio"/>
+      <div aria-label="Sidebar tabs" class="side-tab-switch" role="tablist">
+        <label for="sideTab1" role="tab">Current</label>
+        <label for="sideTab2" role="tab">Tab 2</label>
+        <label for="sideTab3" role="tab">Tab 3</label>
+        <label for="sideTab4" role="tab">Tab 4</label>
+      </div>
+      <div class="side-tab-panels">
+        <section class="side-tab-panel" id="sidePanel1" role="tabpanel">
+          <div class="on" data-filter="all">All records</div>
+          <div data-filter="yt">YouTube URLs</div>
+          <div data-filter="other">Other URLs</div>
+          <div data-filter="recycle">Recycle box</div>
+          <div data-filter="diagnostic">Diagnostic <span id="diagnosticCount" style="float:right;color:#777"></span></div>
+        </section>
+        <section class="side-tab-panel side-settings-panel" id="sidePanel2" role="tabpanel">
+          <div class="side-settings">
+            <label><input type="checkbox" id="searchInDateTime" /> in datetime</label>
+            <label><input type="checkbox" id="searchInUrl" checked /> in url</label>
+            <label><input type="checkbox" id="searchInTitle" checked /> in title</label>
+            <label title="Including comments"><input type="checkbox" id="includeComments" /> Including comments: <span id="includeCommentsLabel">off</span></label>
+            <label title="When the URL or any comment field matches the search (including @uploaderID/author/channel ID), automatically unfold and show all comments for that video."><input type="checkbox" id="expandCommentsOnUrlHit" /> URL/comment hit: unfold all comments: <span id="expandCommentsOnUrlHitLabel">off</span></label>
+            <label><input type="checkbox" id="dedupeCommentId" /> Comment ID once (first row): <span id="dedupeCommentIdLabel">off</span></label>
+            <label><input type="checkbox" id="dedupeTitleDaily" /> Same title once each day: <span id="dedupeTitleDailyLabel">off</span></label>
+            <button id="reloadBtn">Refresh</button>
+            <button id="newBtn">New</button>
+            <button id="delBtn">Delete</button>
+            <button id="exportBtn">Export</button>
+            <button id="exportCommentsBtn">Export Comments</button>
+            <button id="importBtn">Import History</button>
+            <button id="importCommentsBtn">Import Comments</button>
+          </div>
+        </section>
+        <section class="side-tab-panel side-settings-panel" id="sidePanel3" role="tabpanel">
+          <div class="side-settings" id="tab3Toggles"></div>
+        </section>
+        <section class="side-tab-panel" id="sidePanel4" role="tabpanel">
+          <div class="side-tab-placeholder">Tab 4</div>
+        </section>
+      </div>
     </aside>
     <div class="main">
       <div class="listwrap">
