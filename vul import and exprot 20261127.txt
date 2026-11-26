@@ -1,0 +1,47 @@
+-----Check for curr extension 's indexDB each date 's count of records   :
+{
+const all = await getAll();
+const counts = {};
+for (const r of all) counts[r.date || "(no date)"] = (counts[r.date || "(no date)"] || 0) + 1;
+console.table(counts);
+}
+
+----Check for the .json file:each date 's count of records   :
+{
+const [handle] = await showOpenFilePicker({ types: [{ accept: { "application/json": [".json"] } }] });
+const file = await handle.getFile();
+const data = JSON.parse(await file.text());
+const rows = Array.isArray(data) ? data : data.records ?? [];
+const dates = {};
+for (const r of rows) dates[r.date || "(no r.date)"] = (dates[r.date || "(no r.date)"] || 0) + 1;
+console.log("Total rows in file:", rows.length);
+console.table(dates);
+}
+
+
+
+----delete all the curr indexDB 's records :
+
+
+await withStore("readwrite", (store) => store.clear());
+console.log("Remaining records in STORE:", (await getAll()).length);
+if (typeof render === "function") await render();
+
+
+
+
+----- import all the records 
+
+{
+
+const [handle] = await showOpenFilePicker({ types: [{ accept: { "application/json": [".json"] } }] });
+const parsed = JSON.parse(await (await handle.getFile()).text());
+const rows = Array.isArray(parsed) ? parsed : (parsed.records ?? []);
+const res = await importRecordsDup(rows, { allowDuplicates: false });
+ // allowDuplicates: true will force import all the dup records
+console.log("Summary:", res);
+
+}
+
+
+ ---hi ,this is over-writing existing items in curr extension 's indexDB ,or ?
