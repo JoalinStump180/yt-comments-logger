@@ -179,19 +179,29 @@ function videoIdFromStoredUrl2(url) {
       return null;
     }
     async function getAll() {
+      const { fromMs, tillMs } = currentRangeMs();
+      const key = rangeKey(fromMs, tillMs);
       try {
         const db = await openDb();
-        const { fromMs, tillMs } = currentRangeMs();
-        const key = rangeKey(fromMs, tillMs);
         const fromIdb = await new Promise((resolve, reject) => {
           const store = db.transaction(STORE, "readonly").objectStore(STORE);
-          const source = key && store.indexNames.contains("byCreatedAt") ? store.index("byCreatedAt") : store;
+          if (key && !store.indexNames.contains("byCreatedAt")) {
+            reject(new Error('Date-range query requires the "records.byCreatedAt" index.'));
+            return;
+          }
+          const source = key ? store.index("byCreatedAt") : store;
           const req = key ? source.getAll(key) : store.getAll();
           req.onsuccess = () => resolve(req.result || []);
           req.onerror = () => reject(req.error);
         });
-        if (fromIdb.length || key) return fromIdb.sort((a,b) => (b.createdAt||0)-(a.createdAt||0));
-      } catch (_) {}
+        if (fromIdb.length || key) {
+          return fromIdb.sort((a,b) => (b.createdAt||0)-(a.createdAt||0));
+        }
+      } catch (err) {
+        // A range-active query must never fall back to an unfiltered cache or
+        // background response: that would silently violate the selected range.
+        if (key) throw err;
+      }
       try {
         const bag = await chrome.storage.local.get("recordsCache");
         if (Array.isArray(bag.recordsCache) && bag.recordsCache.length) {
@@ -227,27 +237,33 @@ function videoIdFromStoredUrl2(url) {
       while ((m = re.exec(s))) {
         let negative;
         let text;
+        let quoted = false;
         if (m[2] != null) {
           negative = m[1] === "-";
           text = m[2].trim();
+          quoted = true;
         } else {
           const raw = m[3];
           negative = raw.startsWith("-") && raw.length > 1;
           text = (negative ? raw.slice(1) : raw).trim();
         }
         text = text.toLowerCase();
-        if (text) tokens.push({ text, negative });
+        if (text) tokens.push({ text, negative, quoted });
       }
       return tokens;
     }
-    // Positive tokens use AND; any matching negative token excludes the item.
-    // A query containing only negative tokens is valid and matches items that
-    // contain none of the excluded substrings.
+    // Negative tokens always exclude. Positive tokens use the selected AND/OR mode.
+    // Quoted phrases remain one token, so e.g. "red apple" is matched as a phrase.
+    let searchOperator = "AND";
     function hayHasAll(hay, tokens) {
       if (!tokens.length) return true;
       const h = String(hay || "").toLowerCase();
       if (tokens.some((t) => t.negative && h.includes(t.text))) return false;
-      return tokens.filter((t) => !t.negative).every((t) => h.includes(t.text));
+      const positive = tokens.filter((t) => !t.negative);
+      if (!positive.length) return true;
+      return searchOperator === "OR"
+        ? positive.some((t) => h.includes(t.text))
+        : positive.every((t) => h.includes(t.text));
     }
     // Search-range switches: datetime is opt-in; URL and title are opt-out.
     let searchInDateTime = false;
@@ -433,6 +449,48 @@ function videoIdFromStoredUrl2(url) {
       });
     }
 
+    const listWrap = document.querySelector(".listwrap");
+    let lazyNoHitObserver = null;
+    let matchedById = new Map();
+    let matchedIndexById = new Map();
+    const LAZY_NO_HIT_KEY = "lazyNoHitItems";
+    function noHitDisplayMode() {
+      return !!$("q").value.trim() && $("showNonHitItems").checked;
+    }
+    function updateHitSlider(activeIndex = -1) {
+      const slider = $("hitSlider");
+      const count = currentHitRows.length;
+      slider.max = String(Math.max(1, count));
+      slider.disabled = count === 0;
+      if (count) slider.value = String(Math.max(1, Math.min(count, activeIndex >= 0 ? activeIndex + 1 : 1)));
+      $("hitPosition").textContent = count
+        ? `${activeIndex >= 0 ? activeIndex + 1 : 0} / ${count} hits`
+        : "0 / 0 hits";
+    }
+    function makeLazyPlaceholder(r) {
+      return `<tr class="lazy-placeholder" data-id="${r.id}" aria-label="Non-hit item placeholder"><td></td><td></td><td></td><td></td><td></td></tr>`;
+    }
+    function observeLazyPlaceholders(root = $("tbody")) {
+      if (!lazyNoHitObserver) return;
+      root.querySelectorAll("tr.lazy-placeholder").forEach(row => lazyNoHitObserver.observe(row));
+    }
+    if ("IntersectionObserver" in window) {
+      lazyNoHitObserver = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const placeholder = entry.target;
+          lazyNoHitObserver.unobserve(placeholder);
+          const id = Number(placeholder.dataset.id);
+          const record = matchedById.get(id);
+          if (!record || !placeholder.isConnected) continue;
+          const holder = document.createElement("tbody");
+          holder.innerHTML = rowHtml(record);
+          const rendered = holder.firstElementChild;
+          if (rendered) placeholder.replaceWith(rendered);
+        }
+      }, { root: listWrap, rootMargin: "300px 0px", threshold: 0 });
+    }
+
     function rowHtml(r) {
       const vid = videoIdFromStoredUrl(r.url);
       const q = $("q").value.trim().toLowerCase();
@@ -451,8 +509,8 @@ function videoIdFromStoredUrl2(url) {
       // by itself when the expand-all checkbox is off.
       const urlOnlyHits = urlHit && !showAllForHit ? commentOwnHits : hits;
       const auto = includeComments && !!q && urlOnlyHits.length > 0;
-      const show = vid && !foldedVideos.has(vid) && (openVideos.has(vid) || auto || showAllForHit || filter === "recycle");
-      const fold = vid
+      const show = !noHitDisplayMode() && vid && !foldedVideos.has(vid) && (openVideos.has(vid) || auto || showAllForHit || filter === "recycle");
+      const fold = vid && !noHitDisplayMode()
         ? `<button class="fold" data-vid="${esc(vid)}" type="button">${show ? "?" : "+"}</button><button class="selall" data-vid="${esc(vid)}" type="button" title="Select all/none comments">?</button>`
         : "";
       const detail = show
@@ -503,14 +561,88 @@ function videoIdFromStoredUrl2(url) {
       const tb = $("tbody");
       if (reset) {
         shown = 0;
+        if (lazyNoHitObserver) lazyNoHitObserver.disconnect();
         tb.innerHTML = "";
       }
-      const next = matched.slice(shown, shown + PAGE);
-      if (next.length) tb.insertAdjacentHTML("beforeend", next.map(rowHtml).join(""));
-      shown += next.length;
+
+      const allRowsMode = noHitDisplayMode();
+      const lazyAllRows = allRowsMode && $("lazyNoHitItems").checked && !!lazyNoHitObserver;
+      if (reset && allRowsMode && !lazyAllRows) {
+        // With non-hits enabled and lazy rendering OFF, render every record
+        // in the active From–Till filtered result set immediately.
+        const html = matched.map(rowHtml).join("");
+        if (html) tb.insertAdjacentHTML("beforeend", html);
+        shown = matched.length;
+      } else if (reset && lazyAllRows) {
+        // In lazy mode, put EVERY record into the middle pane immediately.
+        // Non-hits occupy fixed-height empty rows; hits are rendered normally.
+        // The observer hydrates non-hit placeholders as they approach the viewport.
+        const q = $("q").value.trim().toLowerCase();
+        const html = matched.map(r => matchRow(r, q) ? rowHtml(r) : makeLazyPlaceholder(r)).join("");
+        if (html) tb.insertAdjacentHTML("beforeend", html);
+        shown = matched.length;
+        observeLazyPlaceholders(tb);
+      } else {
+        const next = matched.slice(shown, shown + PAGE);
+        if (next.length) {
+          tb.insertAdjacentHTML("beforeend", next.map(rowHtml).join(""));
+        }
+        shown += next.length;
+      }
+      document.documentElement.classList.toggle("no-hit-mode", noHitDisplayMode());
       $("empty").hidden = matched.length > 0;
       $("status").textContent = shown + " of " + matched.length + " shown";
       paintPreview();
+    }
+
+    function renderNavigationKeywords(q) {
+      const host = $("navKeywords");
+      if (!host) return;
+      const tokens = parseQuery(q).filter(t => !t.negative);
+      const seen = new Set();
+      const unique = tokens.filter(t => {
+        const key = t.text;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      // Keep a user's checkbox choices for tokens that remain in the query.
+      const nextChecks = new Map();
+      host.innerHTML = unique.map((token, index) => {
+        const key = token.text;
+        const checked = navigationKeywordChecks.has(key) ? navigationKeywordChecks.get(key) : true;
+        nextChecks.set(key, checked);
+        const label = token.quoted ? `"${token.text}"` : token.text;
+        return `<label class="nav-keyword" title="Prev/Next navigation keyword"><input type="checkbox" data-nav-keyword="${esc(key)}" ${checked ? "checked" : ""}><span>${esc(label)}</span></label>`;
+      }).join("");
+      navigationKeywordChecks = nextChecks;
+      host.querySelectorAll('input[data-nav-keyword]').forEach(input => {
+        input.addEventListener("change", () => {
+          navigationKeywordChecks.set(input.dataset.navKeyword, input.checked);
+          rebuildNavigationHitRows();
+        });
+      });
+      rebuildNavigationHitRows();
+    }
+
+    function navigationHay(r) {
+      const vid = videoIdFromStoredUrl(r.url);
+      const comments = includeComments ? activeComments(vid).map(c => commentHay(c, r)).join(" ") : "";
+      return (pageHay(r) + " " + comments).toLowerCase();
+    }
+
+    function rebuildNavigationHitRows() {
+      const selectedKeywords = [...navigationKeywordChecks.entries()]
+        .filter(([, checked]) => checked)
+        .map(([text]) => text);
+      navigationHitRows = selectedKeywords.length
+        ? matched.filter(r => {
+            const hay = navigationHay(r);
+            return selectedKeywords.some(keyword => hay.includes(keyword));
+          })
+        : [];
+      const label = $("navHitPosition");
+      if (label) label.textContent = `${navigationHitRows.length} nav hits`;
     }
 
     function seek(q) {
@@ -536,6 +668,11 @@ function videoIdFromStoredUrl2(url) {
         hitRows = onlyNewestTitlePerDay(hitRows);
       }
       currentHitRows = q ? hitRows : [];
+      matchedById = new Map(matched.map(r => [Number(r.id), r]));
+      matchedIndexById = new Map(matched.map((r, i) => [Number(r.id), i]));
+      renderNavigationKeywords(q);
+      document.documentElement.classList.toggle("no-hit-mode", noHitDisplayMode());
+      updateHitSlider(-1);
       rebuildFirstRowMap();
       setSeek(100, "Seek 100% · " + matched.length);
       renderSlice(true);
@@ -561,16 +698,24 @@ function videoIdFromStoredUrl2(url) {
       return out + esc(source.slice(last));
     }
 
-    async function loadCommentsIndex() {
+    async function loadCommentsIndex(range = currentRangeMs(), runToken = null) {
       commentsByVideo.clear();
       recycledByVideo.clear();
+      const key = rangeKey(range.fromMs, range.tillMs);
       try {
         const db = await openDb();
         const all = await new Promise((resolve, reject) => {
-          const req = db.transaction(COMMENT_STORE, "readonly").objectStore(COMMENT_STORE).getAll();
+          const store = db.transaction(COMMENT_STORE, "readonly").objectStore(COMMENT_STORE);
+          if (key && !store.indexNames.contains("byCreatedAt")) {
+            reject(new Error('Date-range query requires the "comments.byCreatedAt" index.'));
+            return;
+          }
+          const source = key ? store.index("byCreatedAt") : store;
+          const req = key ? source.getAll(key) : store.getAll();
           req.onsuccess = () => resolve(req.result || []);
           req.onerror = () => reject(req.error);
         });
+        if (runToken != null && runToken !== loadRun) return;
         for (const c of all) {
           const bag = c.recycled ? recycledByVideo : commentsByVideo;
           const list = bag.get(c.videoId) || [];
@@ -581,10 +726,17 @@ function videoIdFromStoredUrl2(url) {
           list.sort((a, b) => (a.localIndex || a.createdAt || 0) - (b.localIndex || b.createdAt || 0));
           list.forEach((c, i) => { if (!c.localIndex) c.localIndex = i + 1; });
         }
-      } catch (_) {}
-      if (!commentsByVideo.size) {
+      } catch (err) {
+        // Do not use the unfiltered comments cache when a date range is active.
+        if (key) {
+          console.error("Could not load comments for selected date range:", err);
+          throw err;
+        }
+      }
+      if (!key && !commentsByVideo.size) {
         try {
           const bag = await chrome.storage.local.get("commentsCache");
+          if (runToken != null && runToken !== loadRun) return;
           for (const c of bag.commentsCache || []) {
             const list = commentsByVideo.get(c.videoId) || [];
             list.push(c);
@@ -597,17 +749,64 @@ function videoIdFromStoredUrl2(url) {
     let loadRun = 0;
     async function loadLazy() {
       const run = ++loadRun;
+      const range = currentRangeMs();
+      const rangeActive = range.fromMs != null || range.tillMs != null;
       rows = [];
       matched = [];
       shown = 0;
       $("tbody").innerHTML = "";
-      setSeek(0, "Loading recent history…");
+      setSeek(0, rangeActive ? "Loading history in selected date range…" : "Loading recent history…");
       $("empty").hidden = true;
       if (!location.protocol.startsWith("chrome") && !location.protocol.startsWith("edge") && !location.protocol.startsWith("extension")) {
         $("status").textContent = "Wrong page: open explorer from the extension popup, not a file:// path.";
       }
       try {
-        // Show the first screen as soon as the small newest-first query completes.
+        // With a date range, query only matching records and comments from the
+        // outset. Do not first fetch PAGE newest records outside that range.
+        if (rangeActive) {
+          // Convert comment-load failures into a result so they cannot become
+          // an unhandled rejection if the records query fails first.
+          const commentsLoad = loadCommentsIndex(range, run).then(
+            () => ({ error: null }),
+            (error) => ({ error })
+          );
+          
+          
+          
+                  const recent = await getRecent(PAGE);
+        if (run !== loadRun) return;
+        rows = recent;
+        seek($("q").value.trim().toLowerCase());
+        setSeek(0, "Recent rows · loading full history…");
+        $("status").textContent = recent.length
+          ? (shown + " of " + matched.length + " recent rows shown · loading full history…")
+          : "Checking history…";
+
+          const all = await getAll();
+          if (run !== loadRun) return;
+          rows = all;
+          setSeek(100, "Loaded " + rows.length + " records in date range");
+          seek($("q").value.trim().toLowerCase());
+          $("status").textContent = rows.length
+            ? (shown + " of " + matched.length + " shown · " + rows.length + " records in range")
+            : "0 records in the selected date range.";
+          const commentsResult = await commentsLoad;
+          if (run !== loadRun) return;
+          if (commentsResult.error) {
+            $("status").textContent += " · comments load failed: " + commentsResult.error;
+          } else {
+            const commentCount = [...commentsByVideo.values(), ...recycledByVideo.values()]
+              .reduce((sum, list) => sum + list.length, 0);
+            $("status").textContent += " · " + commentCount + " comments in range";
+          }
+          // Comments become available after their index is ready; refresh matches
+          // so searches that include comments see the newly loaded data.
+          seek($("q").value.trim().toLowerCase());
+          return;
+        }
+
+        // No range: preserve the original startup behavior (recent page first,
+        // then complete history and complete comments index).
         const recent = await getRecent(PAGE);
         if (run !== loadRun) return;
         rows = recent;
@@ -617,9 +816,10 @@ function videoIdFromStoredUrl2(url) {
           ? (shown + " of " + matched.length + " recent rows shown · loading full history…")
           : "Checking history…";
 
-        // These potentially expensive operations no longer block the first visible rows.
         const fullLoad = getAll();
-        const commentsLoad = loadCommentsIndex().catch(() => {});
+        const commentsLoad = loadCommentsIndex({ fromMs: null, tillMs: null }, run).catch((err) => {
+          console.error("Could not load comments index:", err);
+        });
         const all = await fullLoad;
         if (run !== loadRun) return;
         rows = all;
@@ -628,7 +828,6 @@ function videoIdFromStoredUrl2(url) {
         $("status").textContent = rows.length
           ? (shown + " of " + matched.length + " shown · loaded " + rows.length)
           : "0 items. Popup has data? Reload extension, visit a page, then click Refresh.";
-        // Let comment data finish independently; don't hold up URL history display.
         void commentsLoad;
       } catch (err) {
         if (run !== loadRun) return;
@@ -834,6 +1033,8 @@ function videoIdFromStoredUrl2(url) {
       const tr = e.target.closest("tr[data-id]");
       if (!tr) return;
       selectedId = Number(tr.dataset.id);
+      const selectedHitIndex = currentHitRows.findIndex(r => Number(r.id) === selectedId);
+      if (selectedHitIndex >= 0) updateHitSlider(selectedHitIndex);
       if (filter === "recycle" && e.ctrlKey) {
         if (selectedRows.has(selectedId)) selectedRows.delete(selectedId);
         else selectedRows.add(selectedId);
@@ -933,6 +1134,8 @@ function videoIdFromStoredUrl2(url) {
     }
 
     let currentHitRows = [];
+    let navigationHitRows = [];
+    let navigationKeywordChecks = new Map();
     function parseRangeDateTime(value, endOfMinute = false) {
       const raw = String(value || "").trim();
       if (!raw) return NaN;
@@ -956,7 +1159,9 @@ function videoIdFromStoredUrl2(url) {
     }
     function applyDateRange() {
       saveRange();
-      seek($("q").value.trim().toLowerCase());
+      // Re-run the IndexedDB reads so both stores are queried only inside
+      // the newly selected range, rather than filtering an already-loaded set.
+      refresh();
     }
     async function loadSavedRange() {
       try {
@@ -978,29 +1183,97 @@ function videoIdFromStoredUrl2(url) {
       text.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyDateRange(); } });
       $(clearId).addEventListener("click", () => { text.value = ""; picker.value = ""; applyDateRange(); });
     }
-    $("showNonHitItems").addEventListener("change", applyDateRange);
-    function navigateHit(direction) {
-      if (!currentHitRows.length) return;
-      const list = currentHitRows;
-      const currentIndex = list.findIndex((r) => r.id === selectedId);
-      const nextIndex = currentIndex < 0
-        ? (direction > 0 ? 0 : list.length - 1)
-        : (currentIndex + direction + list.length) % list.length;
-      const target = list[nextIndex];
+    $("showNonHitItems").addEventListener("change", () => seek($("q").value.trim().toLowerCase()));
+    $("searchOperator").addEventListener("change", () => {
+      searchOperator = $("searchOperator").value === "OR" ? "OR" : "AND";
+      seek($("q").value.trim().toLowerCase());
+    });
+    function navigateHitTo(hitIndex, hitRows = currentHitRows) {
+      if (!hitRows.length) return;
+      const safeIndex = Math.max(0, Math.min(hitRows.length - 1, hitIndex));
+      const target = hitRows[safeIndex];
       selectedId = target.id;
-      const targetIndex = matched.findIndex((r) => r.id === target.id);
-      while (shown <= targetIndex && shown < matched.length) renderSlice(false);
-      const row = $("tbody").querySelector(`tr[data-id="${CSS.escape(String(target.id))}"]`);
-      if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("sel"); }
+      const targetIndex = matchedIndexById.get(Number(target.id));
+      if (targetIndex == null) return;
+
+      const tb = $("tbody");
+      let row = tb.querySelector(`tr[data-id="${CSS.escape(String(target.id))}"]`);
+      // A slider jump should not append every intervening page. Replace the
+      // current rendered window with one page centered around the requested hit.
+      if (!row) {
+        const start = Math.max(0, Math.min(targetIndex - Math.floor(PAGE / 2), Math.max(0, matched.length - PAGE)));
+        const end = Math.min(matched.length, start + PAGE);
+        const lazyAllRows = noHitDisplayMode() && $("lazyNoHitItems").checked && !!lazyNoHitObserver;
+        const q = $("q").value.trim().toLowerCase();
+        if (lazyAllRows) {
+          // All placeholders should normally already exist in this mode. This
+          // is a defensive full-list rebuild if the target row was removed.
+          tb.innerHTML = matched.map(r => matchRow(r, q) ? rowHtml(r) : makeLazyPlaceholder(r)).join("");
+          shown = matched.length;
+          observeLazyPlaceholders(tb);
+        } else {
+          tb.innerHTML = matched.slice(start, end).map(rowHtml).join("");
+          shown = end;
+        }
+        listWrap.scrollTop = 0;
+        $("status").textContent = `${start + 1}-${end} of ${matched.length} shown`;
+        row = tb.querySelector(`tr[data-id="${CSS.escape(String(target.id))}"]`);
+      }
+      if (hitRows === currentHitRows) updateHitSlider(safeIndex);
+      if (row) {
+        // A hit is always fully rendered, even if it was represented by a placeholder.
+        if (row.classList.contains("lazy-placeholder")) {
+          if (lazyNoHitObserver) lazyNoHitObserver.unobserve(row);
+          const holder = document.createElement("tbody");
+          holder.innerHTML = rowHtml(target);
+          const fullRow = holder.firstElementChild;
+          if (fullRow) row.replaceWith(fullRow);
+          row = fullRow;
+        }
+        row.scrollIntoView({ block: "center" });
+        row.classList.add("sel");
+      }
       paintPreview();
+    }
+    function navigateHit(direction) {
+      if (!navigationHitRows.length) return;
+
+      // Prev/Next use the checked keyword set in the second toolbar row.
+      // Search results remain the master collection; this is a lightweight
+      // derived list, independent of whether rows are currently rendered.
+      const selectedPosition = selectedId == null ? undefined : matchedIndexById.get(Number(selectedId));
+      let nextIndex = -1;
+      if (selectedPosition == null) {
+        nextIndex = direction > 0 ? 0 : navigationHitRows.length - 1;
+      } else if (direction > 0) {
+        nextIndex = navigationHitRows.findIndex(r => matchedIndexById.get(Number(r.id)) > selectedPosition);
+        if (nextIndex < 0) nextIndex = 0;
+      } else {
+        for (let i = navigationHitRows.length - 1; i >= 0; i--) {
+          if (matchedIndexById.get(Number(navigationHitRows[i].id)) < selectedPosition) {
+            nextIndex = i;
+            break;
+          }
+        }
+        if (nextIndex < 0) nextIndex = navigationHitRows.length - 1;
+      }
+      navigateHitTo(nextIndex, navigationHitRows);
     }
     $("prevHitBtn").addEventListener("click", () => navigateHit(-1));
     $("nextHitBtn").addEventListener("click", () => navigateHit(1));
+    $("hitSlider").addEventListener("change", () => {
+      const index = Number($("hitSlider").value) - 1;
+      if (Number.isFinite(index)) navigateHitTo(index);
+    });
+    $("lazyNoHitItems").addEventListener("change", async () => {
+      try { await chrome.storage.local.set({ [LAZY_NO_HIT_KEY]: $("lazyNoHitItems").checked }); } catch (_) {}
+      seek($("q").value.trim().toLowerCase());
+    });
 
     let searchTimer = null;
     $("q").addEventListener("input", () => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => seek($("q").value.trim().toLowerCase()), 80);
+      searchTimer = setTimeout(() => seek($("q").value.trim().toLowerCase()), 800);
     });
     // Save a completed pattern on Enter or when the search box loses focus,
     // rather than saving every intermediate keystroke as a separate pattern.
@@ -1460,7 +1733,14 @@ function videoIdFromStoredUrl2(url) {
       }
     };
 
-    loadSavedRange().then(() => refresh());
+    (async () => {
+      try {
+        const pref = await chrome.storage.local.get({ [LAZY_NO_HIT_KEY]: false });
+        $("lazyNoHitItems").checked = !!pref[LAZY_NO_HIT_KEY];
+      } catch (_) {}
+      await loadSavedRange();
+      await refresh();
+    })();
 
 // Tab 3: show/hide remaining top-pane elements
 (function buildTab3Toggles() {
