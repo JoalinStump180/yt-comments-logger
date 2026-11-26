@@ -1595,12 +1595,86 @@ function videoIdFromStoredUrl2(url) {
       }
     };
     let importMode = "history";
-    $("importBtn").onclick = () => {
+     $("importBtn").onclick = async () => {
+     
+                 {
+              const [handle] = await showOpenFilePicker({ types: [{ accept: { "application/json": [".json"] } }] });
+              const parsed = JSON.parse(await (await handle.getFile()).text());
+              const rows = Array.isArray(parsed) ? parsed : (parsed.records ?? []);
+              const res = await importRecordsDup(rows, { allowDuplicates: true });
+              console.log("Summary:", res);
+              if (typeof render === "function") await render();
+            }
+     }
+     
+     $("importBtn").onclick = async () => {
+  const [handle] = await showOpenFilePicker({
+    types: [{ accept: { "application/json": [".json"] } }]
+  });
+  const parsed = JSON.parse(await (await handle.getFile()).text());
+  const rows = Array.isArray(parsed) ? parsed : (parsed.records ?? []);
+
+  const existing = await getAll();
+  const seen = new Set(
+    existing.map((r) => `${normUrl(r.url)}\u0000${normComment(r.comments)}`)
+  );
+
+  let added = 0;
+  let skipped = 0;
+  let errors = 0;
+
+  for (const raw of rows) {
+    if (!raw || typeof raw !== "object") {
+      errors++;
+      continue;
+    }
+
+    const key = `${normUrl(raw.url)}\u0000${normComment(raw.comments)}`;
+    if (seen.has(key)) {
+      skipped++;
+      continue;
+    }
+
+    try {
+      const record = { ...raw };
+      delete record.id;
+      await withStore("readwrite", (store) => store.add(record));
+      seen.add(key);
+      added++;
+    } catch (err) {
+      errors++;
+    }
+  }
+
+  console.log("Summary:", { total: rows.length, added, skipped, errors });
+  if (typeof render === "function") await render();
+};
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+     
+    if (0) $("importBtn").onclick = () => {
       importMode = "history";
       $("fileInput").accept = "application/json,.json";
       $("fileInput").click();
     };
-    $("importCommentsBtn").onclick = () => {
+     if (0) $("importCommentsBtn").onclick = () => {
       importMode = "comments";
       $("fileInput").accept = "application/json,.json";
       $("fileInput").click();
@@ -1683,6 +1757,8 @@ function videoIdFromStoredUrl2(url) {
       });
     }
 
+
+//this is the original import routine for import history.
     $("fileInput").onchange = async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -1775,3 +1851,138 @@ function videoIdFromStoredUrl2(url) {
     });
   });
 })();
+
+
+
+
+
+/**
+ * Imports records from a JSON array while allowing or skipping duplicates
+ * based on `allowDuplicates`.
+ *
+ * @param {Array<Object>} rows
+ * @param {{ allowDuplicates?: boolean, onProgress?: (info: { processed: number, total: number, added: number, skipped: number }) => void }} [options]
+ * @returns {Promise<{ total: number, added: number, skipped: number, errors: number }>}
+ */
+async function importRecordsDup(rows, options = {}) {
+  const { allowDuplicates = true, onProgress } = options;
+  if (!Array.isArray(rows)) {
+    throw new TypeError("importRecordsDup expected an array of records.");
+  }
+
+  // Load existing keys once so duplicate checks stay O(1) instead of O(N) per row.
+  const existingKeys = new Set();
+  if (!allowDuplicates) {
+    const existing = await getAll();
+    for (const r of existing) {
+      existingKeys.add(`${normUrl(r.url)}\u0000${normComment(r.comments)}`);
+    }
+  }
+
+  let added = 0;
+  let skipped = 0;
+  let errors = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i];
+    if (!raw || typeof raw !== "object") {
+      errors++;
+      onProgress?.({ processed: i + 1, total: rows.length, added, skipped, errors });
+      continue;
+    }
+
+    const key = `${normUrl(raw.url)}\u0000${normComment(raw.comments)}`;
+    if (!allowDuplicates && existingKeys.has(key)) {
+      skipped++;
+      onProgress?.({ processed: i + 1, total: rows.length, added, skipped, errors });
+      continue;
+    }
+
+    // Strip any old primary key so `store.add()` generates a fresh auto-increment `id`
+    // and never collides with existing keys in IndexedDB.
+    const record = { ...raw };
+    delete record.id;
+
+    try {
+      await withStore("readwrite", (store) => store.add(record));
+      existingKeys.add(key);
+      added++;
+    } catch (err) {
+      console.error("Failed to insert imported record:", err, record);
+      errors++;
+    }
+
+    onProgress?.({ processed: i + 1, total: rows.length, added, skipped, errors });
+  }
+
+  return { total: rows.length, added, skipped, errors };
+}
+
+/**
+ * Opens a JSON file picker, parses the selected file, and runs `importRecordsDup`.
+ *
+ * @param {{ allowDuplicates?: boolean, accept?: string, onProgress?: Function }} [options]
+ * @returns {Promise<{ cancelled?: boolean, fileName?: string, total?: number, added?: number, skipped?: number, errors?: number }>}
+ */
+function pickAndImportDup(options = {}) {
+  const { allowDuplicates = true, accept = ".json,application/json", onProgress } = options;
+
+  return new Promise((resolve, reject) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.style.display = "none";
+
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("focus", onWindowFocus, true);
+      input.remove();
+    };
+
+    const onWindowFocus = () => {
+      // Slight delay lets `change` fire first if a file was chosen.
+      setTimeout(() => {
+        if (!settled && (!input.files || input.files.length === 0)) {
+          settled = true;
+          cleanup();
+          resolve({ cancelled: true });
+        }
+      }, 300);
+    };
+
+    input.addEventListener("change", async () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      const file = input.files?.[0];
+      if (!file) {
+        resolve({ cancelled: true });
+        return;
+      }
+
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const rows = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.records)
+            ? parsed.records
+            : null;
+
+        if (!rows) {
+          throw new Error("JSON root must be an array of records or an object with a `records` array.");
+        }
+
+        const result = await importRecordsDup(rows, { allowDuplicates, onProgress });
+        resolve({ cancelled: false, fileName: file.name, ...result });
+      } catch (err) {
+        reject(err);
+      }
+    }, { once: true });
+
+    window.addEventListener("focus", onWindowFocus, true);
+    document.body.appendChild(input);
+    input.click();
+  });
+}
