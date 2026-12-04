@@ -580,7 +580,7 @@ function videoIdFromStoredUrl2(url) {
       const canEditTitle = filter !== "diagnostic";
       const titleCell = canEditTitle && editingTitleId === r.id
         ? `<div class="title-editor"><textarea class="title-edit-input" data-title-id="${r.id}" rows="3">${esc(shownTitle)}</textarea><div class="title-edit-actions"><button type="button" class="title-save" data-title-id="${r.id}">Save</button><button type="button" class="title-cancel" data-title-id="${r.id}">Cancel</button></div></div>`
-        : `${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">✎</button>` : ""}<span class="title-text">${esc(shownTitle)}</span>`;
+        : `${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">✎</button>` : ""}<span class="title-text">${highlightSearchText(shownTitle, q)}</span>`;
       return `<tr data-id="${r.id}" class="${r.id===selectedId?"sel":""} ${selectedRows.has(r.id)?"row-sel":""} ${isSearchHit?"search-hit-row":"search-non-hit"}">
           <td>${esc(r.date)}</td>
           <td>${esc(r.time)}</td>
@@ -747,17 +747,27 @@ function videoIdFromStoredUrl2(url) {
     function esc(s) {
       return String(s ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
     }
-    // Highlight positive search tokens in visible URL/comment text. The original
-    // text is HTML-escaped before insertion, so matching text cannot inject markup.
+    // Highlight positive search tokens in visible URL/title/comment text.
+    // Each distinct positive token gets a stable palette color for this query.
+    // Longer terms are matched first so a phrase is not split by a shorter token.
+    // Source text is escaped before insertion, preventing markup injection.
     function highlightSearchText(value, q) {
       const source = String(value ?? "");
-      const terms = [...new Set(parseQuery(q).filter(t => !t.negative).map(t => t.text).filter(Boolean))]
-        .sort((a, b) => b.length - a.length);
+      const terms = [...new Set(parseQuery(q)
+        .filter(t => !t.negative)
+        .map(t => t.text)
+        .filter(Boolean))];
       if (!terms.length) return esc(source);
-      const re = new RegExp(terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "ig");
+
+      const colorsByTerm = new Map(terms.map((term, index) => [term, index % 8]));
+      const matchTerms = [...terms].sort((a, b) => b.length - a.length);
+      const escapeRegExp = (term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(matchTerms.map(escapeRegExp).join("|"), "ig");
       let out = "", last = 0, m;
       while ((m = re.exec(source))) {
-        out += esc(source.slice(last, m.index)) + '<mark class="search-hit">' + esc(m[0]) + '</mark>';
+        const colorIndex = colorsByTerm.get(m[0].toLowerCase()) ?? 0;
+        out += esc(source.slice(last, m.index)) +
+          `<mark class="search-hit search-hit-${colorIndex}">${esc(m[0])}</mark>`;
         last = m.index + m[0].length;
         if (!m[0].length) re.lastIndex++;
       }
