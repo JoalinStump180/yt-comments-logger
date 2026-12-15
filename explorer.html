@@ -269,6 +269,10 @@
       <button type="button" id="tillDatePickerBtn" title="Choose end date/time">▦</button>
       <input class="range-picker" type="datetime-local" id="tillDatePicker" tabindex="-1" />
       <button type="button" class="range-clear" id="clearTillDate" title="Clear Till">×</button>
+      <label for="timePointInput">Time point</label>
+      <input type="text" id="timePointInput" style="width:11em" placeholder="YYYY-MM-DD HH:mm" title="Jump to the record nearest this time. Mouse wheel over the box: ±1 hour. Enter = Go." />
+      <button type="button" id="goTimePointBtn" title="Binary-search the rows shown now and jump to the nearest one">Go</button>
+      <button type="button" id="goTimePointAllBtn" title="Ignore the search (shows non-hit items), jump to the nearest record and open its comments">Go All</button>
     </div>
   </div>
   <div class="split">

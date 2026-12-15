@@ -1,3 +1,6 @@
+Run the below , in this chrome extension s' F21 console: 
+
+
 -----Check for curr extension 's indexDB each date 's count of records   :
 {
 const all = await getAll();
@@ -42,6 +45,16 @@ const res = await importRecordsDup(rows, { allowDuplicates: false });
 console.log("Summary:", res);
 
 }
+
+--export in the "from to calendar" range:
+{
+      const blob = new Blob([JSON.stringify(await getAll(), null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "visit-comment-log.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
 
 
  ---hi ,this is over-writing existing items in curr extension 's indexDB ,or ?

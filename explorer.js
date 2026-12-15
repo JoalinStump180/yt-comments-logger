@@ -550,6 +550,29 @@ function videoIdFromStoredUrl2(url) {
       }, { root: listWrap, rootMargin: "300px 0px", threshold: 0 });
     }
 
+    // Rebuild only the detail row and the +/- glyph of every visible row that
+    // belongs to one video. Used after a fold change.
+    function refreshFoldedRows(vid) {
+      const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
+      const buttons = document.querySelectorAll(`#tbody .fold[data-vid="${CSS.escape(vid)}"]`);
+      for (const currentFold of buttons) {
+        const mainRow = currentFold.closest("tr[data-id]");
+        if (!mainRow) continue;
+        const rowId = Number(mainRow.dataset.id);
+        const record = matchedById.get(rowId) || sourceRows.find((r) => Number(r.id) === rowId);
+        if (!record) continue;
+        const scratch = document.createElement("tbody");
+        scratch.innerHTML = rowHtml(record);
+        const renderedMain = scratch.querySelector("tr[data-id]");
+        const newDetail = scratch.querySelector("tr.cmt-row");
+        const oldDetail = mainRow.nextElementSibling;
+        if (oldDetail && oldDetail.matches("tr.cmt-row") && oldDetail.dataset.vid === vid) oldDetail.remove();
+        if (newDetail) mainRow.insertAdjacentElement("afterend", newDetail);
+        const newFold = renderedMain && renderedMain.querySelector(".fold");
+        if (newFold) currentFold.textContent = newFold.textContent;
+      }
+    }
+
     function rowHtml(r) {
       const vid = videoIdFromStoredUrl(r.url);
       const q = $("q").value.trim().toLowerCase();
@@ -578,10 +601,24 @@ function videoIdFromStoredUrl2(url) {
       const isSearchHit = !!q && matchRow(r, q);
       const shownTitle = String(r.customTitle || r.title || "");
       const canEditTitle = filter !== "diagnostic";
-      const titleCell = canEditTitle && editingTitleId === r.id
+      const titleCell2 = canEditTitle && editingTitleId === r.id
         ? `<div class="title-editor"><textarea class="title-edit-input" data-title-id="${r.id}" rows="3">${esc(shownTitle)}</textarea><div class="title-edit-actions"><button type="button" class="title-save" data-title-id="${r.id}">Save</button><button type="button" class="title-cancel" data-title-id="${r.id}">Cancel</button></div></div>`
         : `${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">✎</button>` : ""}<span class="title-text">${highlightSearchText(shownTitle, q)}</span>`;
-      return `<tr data-id="${r.id}" class="${r.id===selectedId?"sel":""} ${selectedRows.has(r.id)?"row-sel":""} ${isSearchHit?"search-hit-row":"search-non-hit"}">
+        
+          
+          
+            const openTabBtn = r.url
+      ? ` <button type="button" class="open-tab-btn" data-url="${esc(r.url)}" title="Open in new tab" aria-label="Open in new tab">↗</button>`
+      : "";
+    const titleCell = canEditTitle && editingTitleId === r.id
+      ? `<div class="title-editor"><textarea class="title-edit-input" data-title-id="${r.id}" rows="3">${esc(shownTitle)}</textarea><div class="title-edit-actions"><button type="button" class="title-save" data-title-id="${r.id}">Save</button><button type="button" class="title-cancel" data-title-id="${r.id}">Cancel</button></div></div>`
+      : `<span class="title-text">${esc(shownTitle)}</span>${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">?</button>` : ""}${openTabBtn}`;
+        
+        
+        
+        
+        
+          return `<tr data-id="${r.id}" class="${r.id===selectedId?"sel":""} ${selectedRows.has(r.id)?"row-sel":""} ${isSearchHit?"search-hit-row":"search-non-hit"}">
           <td>${esc(r.date)}</td>
           <td>${esc(r.time)}</td>
           <td class="title-cell" title="${esc(shownTitle)}">${fold}${titleCell}</td>
@@ -1147,7 +1184,11 @@ if (saveTitle) {
         const keys = activeComments(selAll.dataset.vid).map((c) => c.recordKey);
         const allOn = keys.length && keys.every((k) => selectedComments.has(k));
         keys.forEach((k) => allOn ? selectedComments.delete(k) : selectedComments.add(k));
-        seek($("q").value.trim().toLowerCase());
+        // Only the highlight changes: update the visible comments in place
+        // instead of re-filtering and re-rendering the whole table.
+        document
+          .querySelectorAll(`#tbody tr.cmt-row[data-vid="${CSS.escape(selAll.dataset.vid)}"] .cmt[data-key]`)
+          .forEach((el) => el.classList.toggle("sel", selectedComments.has(el.dataset.key)));
         return;
       }
       const cmt = e.target.closest(".cmt[data-key]");
@@ -1176,35 +1217,21 @@ if (saveTitle) {
           foldedVideos.delete(vid);
           openVideos.add(vid);
         }
-        if (!query) {
-          // In normal (non-search) mode, changing one video's fold state should
-          // update only that URL row's detail row. Rebuilding the whole tbody via
-          // seek()/renderSlice(true) needlessly replaces every visible row.
-          const mainRow = fold.closest("tr[data-id]");
-          const rowId = mainRow ? Number(mainRow.dataset.id) : NaN;
-          const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
-          const record = sourceRows.find((r) => Number(r.id) === rowId);
-          if (mainRow && record) {
-            const scratch = document.createElement("tbody");
-            scratch.innerHTML = rowHtml(record);
-            const renderedMain = scratch.querySelector("tr[data-id]");
-            const newDetail = scratch.querySelector("tr.cmt-row");
-            const oldDetail = mainRow.nextElementSibling;
-            if (oldDetail && oldDetail.matches("tr.cmt-row") && oldDetail.dataset.vid === vid) {
-              oldDetail.remove();
-            }
-            if (newDetail) mainRow.insertAdjacentElement("afterend", newDetail);
-            const currentFold = mainRow.querySelector(".fold");
-            const newFold = renderedMain && renderedMain.querySelector(".fold");
-            if (currentFold && newFold) currentFold.textContent = newFold.textContent;
-          }
-        } else {
-          // Keep the existing search-mode path, where matching and automatic
-          // comment expansion can affect which rows and comments are displayed.
-          seek(query);
-        }
+        // Fold state never changes which rows match the query, so patch the
+        // DOM in place in normal AND search mode (no seek / full re-render).
+        refreshFoldedRows(vid);
         return;
       }
+      const openTab = e.target.closest(".open-tab-btn");
+    if (openTab) {
+      e.stopPropagation();
+      const url = openTab.dataset.url || "";
+      if (/^https?:\/\//i.test(url)) {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+      return;
+    }
+          
       const tr = e.target.closest("tr[data-id]");
       if (!tr) return;
       selectedId = Number(tr.dataset.id);
@@ -1378,6 +1405,88 @@ if (saveTitle) {
       $(clearId).addEventListener("click", () => { text.value = ""; picker.value = ""; applyDateRange(); });
     }
     $("showNonHitItems").addEventListener("change", () => seek($("q").value.trim().toLowerCase()));
+
+    // ---- Time point: binary-search the nearest record and jump to it ----
+    function rowTimeMs(r) {
+      const c = Number(r.createdAt);
+      if (Number.isFinite(c) && c > 0) return c;
+      const t = parseRangeDateTime(`${r.date || ""} ${r.time || "00:00"}`);
+      return Number.isFinite(t) ? t : 0;
+    }
+    // `list` is newest first. Find the first index whose time is <= target,
+    // then pick the closer of that row and the one just before it.
+    function nearestIndexByTime(list, target) {
+      let lo = 0, hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (rowTimeMs(list[mid]) > target) lo = mid + 1; else hi = mid;
+      }
+      if (lo === 0) return 0;
+      if (lo === list.length) return list.length - 1;
+      const newer = rowTimeMs(list[lo - 1]) - target;
+      const older = target - rowTimeMs(list[lo]);
+      return older <= newer ? lo : lo - 1;
+    }
+    function humanGap(ms) {
+      const s = Math.round(Math.abs(ms) / 1000);
+      if (s < 90) return s + " s";
+      if (s < 5400) return Math.round(s / 60) + " min";
+      if (s < 129600) return (s / 3600).toFixed(1) + " h";
+      return (s / 86400).toFixed(1) + " days";
+    }
+    // all = false: search only the rows shown now.
+    // all = true : ignore the search (turn on "Also display non-hit items"),
+    //              then also open the comments of the record found.
+    function goToTimePoint(all) {
+      const raw = $("timePointInput").value.trim();
+      const target = parseRangeDateTime(raw);
+      if (!Number.isFinite(target)) {
+        $("status").textContent = "Enter a time like 2026-11-15 12:00.";
+        return;
+      }
+      const q = $("q").value.trim().toLowerCase();
+      if (all && q && !$("showNonHitItems").checked) {
+        $("showNonHitItems").checked = true;
+        seek(q);
+      }
+      if (!matched.length) {
+        $("status").textContent = "No records to search.";
+        return;
+      }
+      const index = nearestIndexByTime(matched, target);
+      const rec = matched[index];
+      const vid = videoIdFromStoredUrl(rec.url);
+      const openComments = all && !noHitDisplayMode() && !!vid;
+      if (openComments) { foldedVideos.delete(vid); openVideos.add(vid); }
+      navigateHitTo(index, matched);
+      if (openComments) refreshFoldedRows(vid);
+      document.querySelectorAll("#tbody tr.sel").forEach((x) => {
+        if (Number(x.dataset.id) !== Number(selectedId)) x.classList.remove("sel");
+      });
+      $("status").textContent =
+        `Nearest to ${raw}: ${rec.date} ${rec.time} (${humanGap(rowTimeMs(rec) - target)} off) · #${index + 1} of ${matched.length}`;
+    }
+    $("goTimePointBtn").addEventListener("click", () => goToTimePoint(false));
+    $("goTimePointAllBtn").addEventListener("click", () => goToTimePoint(true));
+    (function initTimePointInput() {
+      const input = $("timePointInput");
+      const save = () => {
+        try { chrome.storage.local.set({ explorerTimePointValue: String(input.value || "") }); } catch (_) {}
+      };
+      input.addEventListener("input", save);
+      input.addEventListener("change", save);
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); goToTimePoint(false); }
+      });
+      input.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        let base = parseRangeDateTime(input.value);
+        if (!Number.isFinite(base)) base = Date.now();
+        const d = new Date(base + (e.deltaY > 0 ? -3600000 : 3600000));
+        input.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        save();
+      }, { passive: false });
+    })();
     $("searchOperator").addEventListener("change", () => {
       searchOperator = $("searchOperator").value === "OR" ? "OR" : "AND";
       seek($("q").value.trim().toLowerCase());
@@ -2066,6 +2175,10 @@ if (saveTitle) {
       try {
         const pref = await chrome.storage.local.get({ [LAZY_NO_HIT_KEY]: false });
         $("lazyNoHitItems").checked = !!pref[LAZY_NO_HIT_KEY];
+      } catch (_) {}
+      try {
+        const tp = await chrome.storage.local.get({ explorerTimePointValue: "" });
+        $("timePointInput").value = tp.explorerTimePointValue || "";
       } catch (_) {}
       try {
         await tab2SettingsReady;
