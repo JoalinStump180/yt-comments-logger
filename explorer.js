@@ -68,14 +68,31 @@ function videoIdFromStoredUrl2(url) {
   }
 }
 
-    async function withStore(mode, fn) {
-      const db = await openDb();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE, mode);
-        const result = fn(tx.objectStore(STORE));
-        tx.oncomplete = () => resolve(result);
-        tx.onerror = () => reject(tx.error);
-      });
+    // Buffered inserts for imports: one transaction per chunk. (A per-day layout
+    // rewrites a whole day per write, so row-by-row inserts would be slow.)
+    function createRecordBuffer() {
+      const pending = [];
+      const stats = { added: 0, errors: 0 };
+      async function flush() {
+        if (!pending.length) return;
+        const batch = pending.splice(0, pending.length);
+        try {
+          stats.added += await recordsAddMany(batch);
+        } catch (_) {
+          for (const rec of batch) {
+            try { stats.added += await recordsAddMany([rec]); }
+            catch (err) { console.error("Failed to insert imported record:", err, rec); stats.errors++; }
+          }
+        }
+      }
+      return {
+        stats,
+        flush,
+        async push(rec) {
+          pending.push(rec);
+          if (pending.length >= 500) await flush();
+        }
+      };
     }
 
     function normUrl(u) {
@@ -97,26 +114,13 @@ function videoIdFromStoredUrl2(url) {
       return addedId != null;
     }
     async function deleteRecord(id) {
-      return withStore("readwrite", (store) => store.delete(id));
+      return recordDelete(id);
     }
     async function saveCustomTitle(id, value) {
-      const db = await openDb();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE, "readwrite");
-        const store = tx.objectStore(STORE);
-        const req = store.get(id);
-        req.onsuccess = () => {
-          const row = req.result;
-          if (!row) return;
-          const title = String(value ?? "").replace(/^\s+|\s+$/g, "");
-          if (title) row.customTitle = title;
-          else delete row.customTitle;
-          store.put(row);
-        };
-        req.onerror = () => reject(req.error);
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error("Title update aborted"));
+      const newTitle = String(value ?? "").replace(/^\s+|\s+$/g, "");
+      await recordMutate(id, (stored) => {
+        if (newTitle) stored.customTitle = newTitle;
+        else delete stored.customTitle;
       });
       const row = rows.find((item) => Number(item.id) === Number(id));
       if (row) {
@@ -135,28 +139,7 @@ function videoIdFromStoredUrl2(url) {
     // The full getAll() path below remains available for complete search and legacy fallbacks.
     async function getRecent(limit = PAGE) {
       try {
-        const db = await openDb();
-        const recent = await new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE, "readonly");
-          const store = tx.objectStore(STORE);
-          let source = store;
-          try {
-            if (store.indexNames.contains("byCreatedAt")) source = store.index("byCreatedAt");
-          } catch (_) {}
-          const req = source.openCursor(null, "prev");
-          const out = [];
-          req.onsuccess = () => {
-            const cursor = req.result;
-            if (!cursor || out.length >= limit) {
-              resolve(out);
-              return;
-            }
-            out.push(cursor.value);
-            cursor.continue();
-          };
-          req.onerror = () => reject(req.error);
-          tx.onerror = () => reject(tx.error);
-        });
+        const recent = await recordsGetRecent(limit);
         if (recent.length >= limit) return recent.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
       } catch (_) {}
 
@@ -183,18 +166,7 @@ function videoIdFromStoredUrl2(url) {
       const { fromMs, tillMs } = currentRangeMs();
       const key = rangeKey(fromMs, tillMs);
       try {
-        const db = await openDb();
-        const fromIdb = await new Promise((resolve, reject) => {
-          const store = db.transaction(STORE, "readonly").objectStore(STORE);
-          if (key && !store.indexNames.contains("byCreatedAt")) {
-            reject(new Error('Date-range query requires the "records.byCreatedAt" index.'));
-            return;
-          }
-          const source = key ? store.index("byCreatedAt") : store;
-          const req = key ? source.getAll(key) : store.getAll();
-          req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => reject(req.error);
-        });
+        const fromIdb = await recordsGetAll({ fromMs, tillMs });
         if (fromIdb.length || key) {
           return fromIdb.sort((a,b) => (b.createdAt||0)-(a.createdAt||0));
         }
@@ -859,6 +831,59 @@ function videoIdFromStoredUrl2(url) {
       }
     }
 
+    // Comments are loaded only when something needs them: "Including comments"
+    // is ticked, a row's "+" / select-all is used, or the recycle view opens.
+    // commentsRangeLoaded says which date range the in-memory index belongs to.
+    let commentsToken = 0, commentsDone = false, commentsPromise = null, commentsRangeLoaded = null;
+    function commentsRangeId(range = currentRangeMs()) {
+      return String(range.fromMs ?? "") + "|" + String(range.tillMs ?? "");
+    }
+    function commentsReady() { return commentsDone && commentsRangeLoaded === commentsRangeId(); }
+    function resetCommentsState() {
+      commentsToken++;
+      commentsDone = false;
+      commentsPromise = null;
+      commentsRangeLoaded = null;
+      commentsByVideo.clear();
+      recycledByVideo.clear();
+    }
+    function startCommentsLoad(range, runToken) {
+      const token = ++commentsToken;
+      commentsDone = false;
+      commentsRangeLoaded = commentsRangeId(range);
+      commentsPromise = loadCommentsIndex(range, runToken).then(() => {
+        if (token === commentsToken && (runToken == null || runToken === loadRun)) {
+          commentsDone = true;
+          rebuildFirstRowMap();   // "Comment ID once" needs the comments that just arrived
+        }
+      }, (err) => {
+        if (token === commentsToken) { commentsPromise = null; commentsRangeLoaded = null; }
+        throw err;
+      });
+      return commentsPromise;
+    }
+    function ensureCommentsLoaded() {
+      if (commentsReady()) return Promise.resolve();
+      if (commentsPromise && commentsRangeLoaded === commentsRangeId()) return commentsPromise;
+      return startCommentsLoad(currentRangeMs(), null);
+    }
+    function commentTotal() {
+      return [...commentsByVideo.values(), ...recycledByVideo.values()].reduce((sum, list) => sum + list.length, 0);
+    }
+    // For click handlers: make sure comments are in memory first.
+    async function needComments() {
+      if (commentsReady()) return true;
+      $("status").textContent = "Loading comments…";
+      try {
+        await ensureCommentsLoaded();
+        $("status").textContent = "Comments loaded (" + commentTotal() + ").";
+        return true;
+      } catch (err) {
+        $("status").textContent = "Comments load failed: " + err;
+        return false;
+      }
+    }
+
     let loadRun = 0;
     async function loadLazy() {
       const run = ++loadRun;
@@ -879,10 +904,12 @@ function videoIdFromStoredUrl2(url) {
         if (rangeActive) {
           // Convert comment-load failures into a result so they cannot become
           // an unhandled rejection if the records query fails first.
-          const commentsLoad = loadCommentsIndex(range, run).then(
-            () => ({ error: null }),
-            (error) => ({ error })
-          );
+          const commentsLoad = !includeComments
+            ? (resetCommentsState(), Promise.resolve({ error: null, skipped: true }))
+            : startCommentsLoad(range, run).then(
+                () => ({ error: null }),
+                (error) => ({ error })
+              );
           
           
           
@@ -907,6 +934,8 @@ function videoIdFromStoredUrl2(url) {
           if (run !== loadRun) return;
           if (commentsResult.error) {
             $("status").textContent += " · comments load failed: " + commentsResult.error;
+          } else if (commentsResult.skipped) {
+            $("status").textContent += " · comments not loaded (tick Including comments, or open a row with +)";
           } else {
             const commentCount = [...commentsByVideo.values(), ...recycledByVideo.values()]
               .reduce((sum, list) => sum + list.length, 0);
@@ -930,9 +959,11 @@ function videoIdFromStoredUrl2(url) {
           : "Checking history…";
 
         const fullLoad = getAll();
-        const commentsLoad = loadCommentsIndex({ fromMs: null, tillMs: null }, run).catch((err) => {
-          console.error("Could not load comments index:", err);
-        });
+        const commentsLoad = !includeComments
+          ? (resetCommentsState(), Promise.resolve())
+          : startCommentsLoad({ fromMs: null, tillMs: null }, run).catch((err) => {
+              console.error("Could not load comments index:", err);
+            });
         const all = await fullLoad;
         if (run !== loadRun) return;
         rows = all;
@@ -1181,6 +1212,7 @@ if (saveTitle) {
       }
       const selAll = e.target.closest(".selall");
       if (selAll) {
+        if (!(await needComments())) return;
         const keys = activeComments(selAll.dataset.vid).map((c) => c.recordKey);
         const allOn = keys.length && keys.every((k) => selectedComments.has(k));
         keys.forEach((k) => allOn ? selectedComments.delete(k) : selectedComments.add(k));
@@ -1202,6 +1234,7 @@ if (saveTitle) {
       const fold = e.target.closest(".fold");
       if (fold) {
         const vid = fold.dataset.vid;
+        if (!(await needComments())) return;
         // Inspect the current DOM before rerendering: if the detail row exists,
         // the user is closing it; otherwise they are explicitly opening it.
         const query = $("q").value.trim().toLowerCase();
@@ -1661,6 +1694,10 @@ if (saveTitle) {
       el.classList.add("on");
       filter = el.dataset.filter;
       if (filter === "diagnostic") void loadDiagnosticRows();
+      if (filter === "recycle" && !commentsReady()) {
+        void needComments().then((ok) => { if (ok) seek($("q").value.trim().toLowerCase()); });
+        return;
+      }
       seek($("q").value.trim().toLowerCase());
     });
 
@@ -1688,14 +1725,27 @@ if (saveTitle) {
       includeBox.checked = includeComments;
       includeLabel.textContent = includeComments ? "on" : "off";
     }
+    // Turning the box on loads the comments first (if not loaded yet), then re-searches.
+    function applyIncludeComments() {
+      const rerun = () => seek($("q").value.trim().toLowerCase());
+      if (includeComments && !commentsReady()) {
+        $("status").textContent = "Loading comments…";
+        ensureCommentsLoaded().then(
+          () => { rerun(); $("status").textContent = "Comments loaded (" + commentTotal() + ")."; },
+          (err) => { $("status").textContent = "Comments load failed: " + err; }
+        );
+        return;
+      }
+      rerun();
+    }
     chrome.storage.local.get({ includeComments: false }).then((bag) => {
       paintInclude(bag.includeComments);
-      seek($("q").value.trim().toLowerCase());
+      applyIncludeComments();
     });
     includeBox.addEventListener("change", () => {
       paintInclude(includeBox.checked);
       chrome.storage.local.set({ includeComments: includeComments });
-      seek($("q").value.trim().toLowerCase());
+      applyIncludeComments();
     });
 
     const expandUrlHitBox = $("expandCommentsOnUrlHit");
@@ -1832,7 +1882,51 @@ if (saveTitle) {
       await refresh();
     };
 
+    async function refreshLayoutStatus() {
+      try {
+        const info = await recordsLayoutInfo();
+        $("layoutStatus").textContent = info.layout === "perDay"
+          ? "Key layout: per-day (" + info.rows + " records in " + info.days + " days). Old store: " + info.oldRows + " rows."
+          : "Key layout: old per-record (" + info.rows + " records).";
+        $("convertKeysBtn").disabled = info.layout === "perDay";
+        $("deleteOldStoreBtn").disabled = info.layout !== "perDay" || info.oldRows === 0;
+      } catch (err) {
+        $("layoutStatus").textContent = "Key layout: unknown (" + err + ")";
+      }
+    }
+    $("convertKeysBtn").onclick = async () => {
+      const info = await recordsLayoutInfo();
+      if (info.layout === "perDay") { await refreshLayoutStatus(); return; }
+      if (!confirm("Convert " + info.rows + " records to one entry per day (key records_YYYYMMDD)?\n\n" +
+        "The old store is kept until you press 'Delete old records store'. " +
+        "Export a backup first if you have not. Close other Explorer tabs before continuing.")) return;
+      $("convertKeysBtn").disabled = true;
+      try {
+        const res = await convertRecordsToPerDay((m) => { $("layoutStatus").textContent = m; });
+        if (!res.ok) alert("Not converted: " + res.reason);
+        else alert("Converted " + res.rows + " records into " + res.days + " days" + (res.extra ? " (" + res.extra + " logged during the copy)" : "") + ".");
+      } catch (err) {
+        console.error(err);
+        alert("Conversion failed; nothing was switched: " + err);
+      }
+      await refreshLayoutStatus();
+      await refresh();
+    };
+    $("deleteOldStoreBtn").onclick = async () => {
+      if (!confirm("Empty the OLD records store? The per-day data stays. This cannot be undone (keep your backup).")) return;
+      try { await deleteOldRecordsStore(); } catch (err) { alert("Could not delete: " + err); }
+      await refreshLayoutStatus();
+    };
+    void refreshLayoutStatus();
     $("exportBtn").onclick = async () => {
+      const blob = new Blob([JSON.stringify(await getAll(), null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "visit-comment-log.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    if (0) $("exportBtn").onclick = async () => {
       // getAll() continues to enforce the existing From–Till calendar range.
       const rangeRows = await getAll();
       const limit = readNewestPerUrlDayLimit();
@@ -1985,6 +2079,7 @@ if (saveTitle) {
   let skipped = 0;
   let errors = 0;
 
+  const buffer = createRecordBuffer();
   for (const raw of rows) {
     if (!raw || typeof raw !== "object") {
       errors++;
@@ -2000,13 +2095,15 @@ if (saveTitle) {
     try {
       const record = { ...raw };
       delete record.id;
-      await withStore("readwrite", (store) => store.add(record));
+      await buffer.push(record);
       seen.add(key);
-      added++;
     } catch (err) {
       errors++;
     }
   }
+  await buffer.flush();
+  added += buffer.stats.added;
+  errors += buffer.stats.errors;
 
   console.log("Summary:", { total: rows.length, added, skipped, errors });
   if (typeof render === "function") await render();
@@ -2074,12 +2171,12 @@ if (saveTitle) {
       if (existing) {
         if (customTitle && !existing.customTitle) {
           existing.customTitle = customTitle;
-          await withStore("readwrite", (store) => store.put(existing));
+          await recordPut(existing);
         }
         return false;
       }
       const dt = dateTimeParts(video.titleRecordedAt || exportedAt || Date.now());
-      await withStore("readwrite", (store) => store.add({
+      await recordsAddMany([{
         date: dt.date,
         time: dt.time,
         url,
@@ -2087,7 +2184,7 @@ if (saveTitle) {
         ...(customTitle ? { customTitle } : {}),
         comments: "",
         createdAt: dt.createdAt
-      }));
+      }]);
       return true;
     }
 
@@ -2254,6 +2351,7 @@ async function importRecordsDup(rows, options = {}) {
   let skipped = 0;
   let errors = 0;
 
+  const buffer = createRecordBuffer();
   for (let i = 0; i < rows.length; i++) {
     const raw = rows[i];
     if (!raw || typeof raw !== "object") {
@@ -2275,16 +2373,20 @@ async function importRecordsDup(rows, options = {}) {
     delete record.id;
 
     try {
-      await withStore("readwrite", (store) => store.add(record));
+      await buffer.push(record);
       existingKeys.add(key);
-      added++;
     } catch (err) {
       console.error("Failed to insert imported record:", err, record);
       errors++;
     }
 
-    onProgress?.({ processed: i + 1, total: rows.length, added, skipped, errors });
+    onProgress?.({ processed: i + 1, total: rows.length, added: added + buffer.stats.added, skipped, errors: errors + buffer.stats.errors });
   }
+
+  await buffer.flush();
+  added += buffer.stats.added;
+  errors += buffer.stats.errors;
+  onProgress?.({ processed: rows.length, total: rows.length, added, skipped, errors });
 
   return { total: rows.length, added, skipped, errors };
 }

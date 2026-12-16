@@ -49,7 +49,8 @@ for (const k of TITLE_KEYS) {
         req.onerror = () => resolve([]);
       } catch (_) { resolve([]); }
     });
-    const records = await take(STORE);
+    let records = [];
+    try { records = await recordsGetAll(); } catch (_) {}
     const comments = await take(COMMENT_STORE);
     const bytes = new Blob([JSON.stringify(records), JSON.stringify(comments)]).size;
     let count = 0;
@@ -76,12 +77,7 @@ for (const k of TITLE_KEYS) {
   try {
     let rows = [];
     try {
-      const db = await openDb();
-      rows = await new Promise((resolve, reject) => {
-        const req = db.transaction(STORE, "readonly").objectStore(STORE).getAll();
-        req.onsuccess = () => resolve((req.result || []).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
-        req.onerror = () => reject(req.error);
-      });
+      rows = (await recordsGetAll()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     } catch (_) {}
     if (!rows.length) {
       const bag = await chrome.storage.local.get("recordsCache");

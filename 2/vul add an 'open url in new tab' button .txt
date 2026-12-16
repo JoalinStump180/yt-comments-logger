@@ -19,3 +19,125 @@ if (openTab) {
   }
   return;
 }
+
+
+
+
+const editTitle = e.target.closest(".title-edit-btn");
+
+if (editTitle) {
+
+e.stopPropagation();
+
+const prevEditingId = editingTitleId;
+
+editingTitleId = Number(editTitle.dataset.titleId);
+
+const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
+
+
+
+if (prevEditingId != null && prevEditingId !== editingTitleId) {
+
+const prevRecord = sourceRows.find((item) => Number(item.id) === prevEditingId);
+
+const prevRow = document.querySelector(`#tbody tr[data-id="${CSS.escape(String(prevEditingId))}"]`);
+
+if (prevRecord && prevRow) {
+
+const holder = document.createElement("tbody");
+
+holder.innerHTML = rowHtml(prevRecord);
+
+const restored = holder.querySelector(`tr[data-id="${CSS.escape(String(prevEditingId))}"]`);
+
+if (restored) prevRow.replaceWith(restored);
+
+}
+
+}
+
+
+
+const record = sourceRows.find((item) => Number(item.id) === editingTitleId);
+
+const mainRow = document.querySelector(`#tbody tr[data-id="${CSS.escape(String(editingTitleId))}"]`);
+
+if (record && mainRow) {
+
+const holder = document.createElement("tbody");
+
+holder.innerHTML = rowHtml(record);
+
+const editorRow = holder.querySelector(`tr[data-id="${CSS.escape(String(editingTitleId))}"]`);
+
+if (editorRow) mainRow.replaceWith(editorRow);
+
+}
+
+
+
+const input = document.querySelector(`.title-edit-input[data-title-id="${editingTitleId}"]`);
+
+if (input) { input.focus(); input.setSelectionRange(0, input.value.length); }
+
+return;
+
+} ---hi, can u explain is there any action that shift the curr focus to the editable text area , after clikc the 'edit' button ?
+
+Yes¡ªthe last two lines of your snippet handle shifting focus to the editable input:
+
+JavaScript
+const input = document.querySelector(`.title-edit-input[data-title-id="${editingTitleId}"]`);
+if (input) { input.focus(); input.setSelectionRange(0, input.value.length); }
+How It Works
+rowHtml(record) replaces the row in the DOM: When mainRow.replaceWith(editorRow) runs, the <input class="title-edit-input" data-title-id="..."> is newly inserted into the page.
+
+document.querySelector(...) finds that new input: It matches the .title-edit-input element whose data-title-id equals editingTitleId.
+
+input.focus() moves keyboard/caret focus there: Without this call, clicking the edit button would render the input box, but focus would stay on the edit button (or body) until the user manually clicked inside the text box.
+
+input.setSelectionRange(0, input.value.length) selects all existing text: This highlights the entire title from index 0 to the end so typing immediately replaces it (or pressing an arrow key lets the user edit from an end).
+
+Edge Cases to Watch For
+If focus doesn't stick: Check if another click/focus listener runs later in the event chain, or if the element is inside a closed/hidden container or disabled/inert state. On some browsers, requestAnimationFrame(() => input.focus()) helps if layout/rendering settles a tick later.
+
+Special characters in editingTitleId: You used CSS.escape(String(prevEditingId)) earlier, which is great practice¡ªdoing the same for editingTitleId in the input selector prevents invalid selector errors if an ID ever contains non-numeric characters.
+
+Select-all vs. cursor at end: setSelectionRange(0, input.value.length) highlights everything. If you prefer the cursor at the end without highlighting, use input.setSelectionRange(input.value.length, input.value.length).
+
+Want me to check why focus might fail or help wire up Enter/Escape keys?
+
+Yes
+hi, is there any clause that close the last active editable bar ?
+
+Yes¡ªlines 8¨C16 handle closing/reverting the previously active editable row when you click a different edit button:
+
+JavaScript
+const prevEditingId = editingTitleId;
+editingTitleId = Number(editTitle.dataset.titleId);
+const sourceRows = filter === "diagnostic" ? diagnosticRows : rows;
+
+if (prevEditingId != null && prevEditingId !== editingTitleId) {
+  const prevRecord = sourceRows.find((item) => Number(item.id) === prevEditingId);
+  const prevRow = document.querySelector(`#tbody tr[data-id="${CSS.escape(String(prevEditingId))}"]`);
+  if (prevRecord && prevRow) {
+    const holder = document.createElement("tbody");
+    holder.innerHTML = rowHtml(prevRecord);
+    const restored = holder.querySelector(`tr[data-id="${CSS.escape(String(prevEditingId))}"]`);
+    if (restored) prevRow.replaceWith(restored);
+  }
+}
+How It Works
+Saves the previous ID: prevEditingId = editingTitleId captures whichever row was being edited before updating editingTitleId to the newly clicked item.
+
+Checks if a different row was open: if (prevEditingId != null && prevEditingId !== editingTitleId) skips if nothing was open (null/undefined) or if you clicked the same edit button again.
+
+Re-renders rowHtml(prevRecord): Because editingTitleId has already changed to the new ID, calling rowHtml(prevRecord) for the old ID renders that previous row in its normal (non-editing) view rather than with the text input.
+
+Swaps the DOM node: prevRow.replaceWith(restored) replaces the open editor row with the normal row.
+
+Two Subtle Caveats in That Block
+Discards unsaved typing: Replacing prevRow with rowHtml(prevRecord) throws away whatever the user typed into the previous input¡ªit does not save it first.
+
+Filter mismatch risk: sourceRows is looked up using the current filter. If filter changed while a row was open, sourceRows.find(...) might not find prevRecord in the active list.

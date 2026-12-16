@@ -71,12 +71,7 @@ function shouldIgnore(url) {
 }
 
 async function getAll() {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const req = db.transaction(STORE, "readonly").objectStore(STORE).getAll();
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error);
-  });
+  return recordsGetAll();   // works for both the old and the per-day layout
 }
 
 async function findByUrl(url) {
