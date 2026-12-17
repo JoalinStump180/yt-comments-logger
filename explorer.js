@@ -213,7 +213,8 @@ function videoIdFromStoredUrl2(url) {
         let quoted = false;
         if (m[2] != null) {
           negative = m[1] === "-";
-          text = m[2].trim();
+          text = m[2];
+          //text = m[2].trim();
           quoted = true;
         } else {
           const raw = m[3];
