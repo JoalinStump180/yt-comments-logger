@@ -331,7 +331,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message && message.type === 'logCustomHistory') {
     // Pass this directly into your FIFO queue / putRecord function!
     console.log('[Background Received]:', message.url, message.title);
-    alert(`[from background.js: ]\nURL: ${message.url}\nTitle: ${message.title}`);
+    //alert(`[from background.js: ]\nURL: ${message.url}\nTitle: ${message.title}`);
    
     queueManager.enqueue(async () => {
       const { date, time } = nowParts();
