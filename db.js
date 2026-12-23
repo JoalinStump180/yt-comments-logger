@@ -11,7 +11,7 @@ const MIN_DAY_ID = 10000101 * DAY_ID_MULT; // anything smaller is an old autoInc
 function openDb() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
       let store;
       if (!db.objectStoreNames.contains(STORE)) {
@@ -36,6 +36,11 @@ function openDb() {
 
       if (!db.objectStoreNames.contains(DAY_STORE)) db.createObjectStore(DAY_STORE);   // out-of-line string keys
       if (!db.objectStoreNames.contains(META_STORE)) db.createObjectStore(META_STORE, { keyPath: "key" });
+      // A brand-new database (no earlier version) starts directly in the per-day
+      // layout. Existing databases keep the old layout until converted.
+      if (event.oldVersion === 0) {
+        req.transaction.objectStore(META_STORE).put({ key: "layout", value: "perDay", createdFresh: true, convertedAt: Date.now() });
+      }
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -259,6 +264,48 @@ async function recordsGetAll(range) {
         });
       }
       ctx.result = out;
+    };
+  });
+}
+
+// Read history newest-first in pieces (per-day layout only). Each piece holds
+// whole days: it keeps reading days until it has at least `maxRows` rows.
+// Start with state = null; pass back the returned `state` for the next piece.
+// Resolves { rows, state, done }. Rejects with LAYOUT_NOT_PERDAY if the active
+// layout is the old one (the caller then falls back to its normal loading).
+async function recordsReadPiece(range, state, maxRows) {
+  const fromMs = range && Number.isFinite(range.fromMs) ? range.fromMs : null;
+  const tillMs = range && Number.isFinite(range.tillMs) ? range.tillMs : null;
+  return recTx("readonly", (ctx) => {
+    if (!ctx.perDay) { ctx.fail(new Error("LAYOUT_NOT_PERDAY")); return; }
+    const lo = fromMs != null ? dayStoreKey(localDayDigits(fromMs - 86400000)) : null;
+    let hi = tillMs != null ? dayStoreKey(localDayDigits(tillMs + 86400000)) : null;
+    let hiOpen = false;
+    if (state && state.upperKey && (hi == null || state.upperKey <= hi)) { hi = state.upperKey; hiOpen = true; }
+    if (lo != null && hi != null && (lo > hi || (lo === hi && hiOpen))) {
+      ctx.result = { rows: [], state: state || { upperKey: null }, done: true };
+      return;
+    }
+    let key = null;
+    if (lo != null && hi != null) key = IDBKeyRange.bound(lo, hi, false, hiOpen);
+    else if (lo != null) key = IDBKeyRange.lowerBound(lo);
+    else if (hi != null) key = IDBKeyRange.upperBound(hi, hiOpen);
+    const out = [];
+    let lastKey = state ? state.upperKey : null;
+    const cur = ctx.days.openCursor(key, "prev");
+    cur.onsuccess = () => {
+      const c = cur.result;
+      if (!c) { ctx.result = { rows: out, state: { upperKey: lastKey }, done: true }; return; }
+      for (const r of c.value) {
+        if (fromMs != null || tillMs != null) {
+          const ts = recordTimestampForDailyLimit(r);
+          if ((fromMs != null && ts < fromMs) || (tillMs != null && ts > tillMs)) continue;
+        }
+        out.push(r);
+      }
+      lastKey = c.key;
+      if (out.length >= maxRows) { ctx.result = { rows: out, state: { upperKey: lastKey }, done: false }; return; }
+      c.continue();
     };
   });
 }

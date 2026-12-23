@@ -213,8 +213,7 @@ function videoIdFromStoredUrl2(url) {
         let quoted = false;
         if (m[2] != null) {
           negative = m[1] === "-";
-          text = m[2];
-          //text = m[2].trim();
+          text = m[2].trim();
           quoted = true;
         } else {
           const raw = m[3];
@@ -447,6 +446,9 @@ function videoIdFromStoredUrl2(url) {
       const retentionLimits = parseStableFlySetting(retentionSetting);
       const groups = new Map();
       const keepUnkeyed = [];
+      // Compare rows by id, not by object identity: Export passes a freshly read
+      // list plus the already-loaded `rows`, which are different objects.
+      const keyOf = (r) => (r && r.id != null ? "id:" + r.id : r);
       const timestampOf = (r) => {
         const createdAt = Number(r.createdAt);
         if (Number.isFinite(createdAt) && createdAt > 0) return createdAt;
@@ -466,7 +468,7 @@ function videoIdFromStoredUrl2(url) {
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(r);
       }
-      const winners = new Set(keepUnkeyed);
+      const winners = new Set(keepUnkeyed.map(keyOf));
       for (const group of groups.values()) {
         group.sort((a, b) => {
           const delta = timestampOf(a) - timestampOf(b);
@@ -476,9 +478,9 @@ function videoIdFromStoredUrl2(url) {
         const fly = group.slice(retentionLimits.stable);
         const stableShown = displayLimits.stable > 0 ? stable.slice(-displayLimits.stable) : [];
         const flyShown = displayLimits.fly > 0 ? fly.slice(-displayLimits.fly) : [];
-        for (const r of [...stableShown, ...flyShown]) winners.add(r);
+        for (const r of [...stableShown, ...flyShown]) winners.add(keyOf(r));
       }
-      return (list || []).filter(r => winners.has(r));
+      return (list || []).filter(r => winners.has(keyOf(r)));
     }
 
     const listWrap = document.querySelector(".listwrap");
@@ -746,12 +748,18 @@ function videoIdFromStoredUrl2(url) {
       currentHitRows = q ? hitRows : [];
       matchedById = new Map(matched.map(r => [Number(r.id), r]));
       matchedIndexById = new Map(matched.map((r, i) => [Number(r.id), i]));
-      renderNavigationKeywords(q);
+      if (!keepViewOnce) renderNavigationKeywords(q);
       document.documentElement.classList.toggle("no-hit-mode", noHitDisplayMode());
-      updateHitSlider(-1);
+      updateHitSlider(keepViewOnce ? currentHitRows.findIndex((r) => Number(r.id) === Number(selectedId)) : -1);
       rebuildFirstRowMap();
       setSeek(100, "Seek 100% · " + matched.length);
-      renderSlice(true);
+      if (keepViewOnce) {
+        // History is still arriving (older days only): keep what is on screen.
+        keepViewOnce = false;
+        renderAfterGrow();
+      } else {
+        renderSlice(true);
+      }
     }
 
     function esc(s) {
@@ -885,9 +893,151 @@ function videoIdFromStoredUrl2(url) {
       }
     }
 
+    // ---- Progressive history loading (per-day layout) ----
+    // Days are read newest first in pieces. After each piece the list is
+    // recomputed from the rows loaded so far, but the table is NOT reset: newer
+    // rows are already on screen and new matches are older, so they only extend
+    // the end of the list. Typing, scrolling and searching stay possible meanwhile.
+    let keepViewOnce = false;
+    let historyLoading = false;
+    let historyLoadPromise = Promise.resolve();
+    async function waitForHistory() {
+      if (!historyLoading) return;
+      $("status").textContent = "Waiting for history to finish loading…";
+      while (historyLoading) await historyLoadPromise;
+    }
+    // Typing-aware pause between pieces: start the next piece only after the
+    // user has been quiet (no key, scroll, wheel or click) for TYPING_QUIET_MS,
+    // but never wait longer than TYPING_MAX_WAIT_MS, so loading still progresses.
+    const TYPING_QUIET_MS = 750;
+    const TYPING_MAX_WAIT_MS = 1500;
+    let lastUserActivity = -Infinity;
+    for (const type of ["keydown", "input", "wheel", "pointerdown", "touchmove", "scroll"]) {
+      // Capture phase, so scrolls of inner elements (which do not bubble) count too.
+      document.addEventListener(type, () => { lastUserActivity = performance.now(); }, { capture: true, passive: true });
+    }
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)); 
+    async function nextTick() {
+       console.log("[vul:] nextTick() is called at", Date.now()/1000000);
+      const started = performance.now();
+      //await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      for (;;) {
+        const now = performance.now();
+        const quietFor = now - lastUserActivity;
+        let busy = false;
+        try { busy = !!(navigator.scheduling && navigator.scheduling.isInputPending && navigator.scheduling.isInputPending()); } catch (_) {}
+        if (!busy && quietFor >= TYPING_QUIET_MS) return;
+        if (now - started >= TYPING_MAX_WAIT_MS) return;
+        await new Promise((resolve) => setTimeout(resolve, busy ? 60 : Math.min(50, TYPING_QUIET_MS - quietFor)));
+        //await new Promise((resolve) => setTimeout(resolve, 10000));
+      }
+      //await rafSlice(5000);
+      //await sleep(50000);
+    }
+    
+   
+ function rafSlice(maxMs = 8) {
+  return new Promise((resolve) => {
+    if (document.hidden) return resolve();
+    requestAnimationFrame(() => {
+      const start = performance.now();
+      const pump = () => {
+        if (performance.now() - start >= maxMs) return resolve();
+        setTimeout(pump, 0);
+      };
+      setTimeout(pump, 0);
+    });
+  });
+}
+
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    
+    function renderAfterGrow() {
+      if (noHitDisplayMode()) { renderSlice(true); return; }
+      let guard = 0;
+      while (shown < matched.length && guard++ < 5 &&
+             (shown < PAGE || listWrap.scrollHeight <= listWrap.clientHeight + 40)) {
+        renderSlice(false);
+      }
+      $("empty").hidden = matched.length > 0;
+    }
+    async function loadHistoryProgressive(run, range, rangeActive) {
+    console.log("loadHistoryProgressive is called at", Date.now()/1000000);
+      const commentsLoad = !includeComments
+        ? (resetCommentsState(), Promise.resolve({ error: null, skipped: true }))
+        : startCommentsLoad(range, run).then(() => ({ error: null }), (error) => ({ error }));
+      let finish;
+      historyLoadPromise = new Promise((resolve) => { finish = resolve; });
+      historyLoading = true;
+      const query = () => $("q").value.trim().toLowerCase();
+      try {
+        let state = null, budget = 300, first = true;
+        for (;;) {
+          const piece = await recordsReadPiece(range, state, budget);
+          if (run !== loadRun) return;
+          state = piece.state;
+          if (piece.rows.length) {
+            piece.rows.sort((a, b) => recordTimestampForDailyLimit(b) - recordTimestampForDailyLimit(a));
+            rows = rows.concat(piece.rows);
+            keepViewOnce = !first;
+            try { seek(query()); } finally { keepViewOnce = false; }
+            first = false;
+          }
+          if (piece.done) break;
+          $("status").textContent = shown + " of " + matched.length + " shown · loading history… " + rows.length + " rows so far";
+          //budget = Math.min(20000, Math.max(budget, rows.length));
+          budget = Math.min(200, Math.max(budget, rows.length));
+          console.log("vul:  budget 200 is called");
+          await nextTick();
+          if (run !== loadRun) return;
+        }
+        if (first) seek(query());                 // nothing found: show the empty state
+        setSeek(100, rangeActive ? "Loaded " + rows.length + " records in date range" : "Loaded " + rows.length);
+        $("status").textContent = rows.length
+          ? (shown + " of " + matched.length + " shown · " + (rangeActive ? rows.length + " records in range" : "loaded " + rows.length))
+          : (rangeActive ? "0 records in the selected date range." : "0 items. Popup has data? Reload extension, visit a page, then click Refresh.");
+        historyLoading = false;
+        const commentsResult = await commentsLoad;
+        if (run !== loadRun) return;
+        if (commentsResult.error) {
+          console.error("Could not load comments index:", commentsResult.error);
+          if (rangeActive) $("status").textContent += " · comments load failed: " + commentsResult.error;
+        } else if (commentsResult.skipped) {
+          if (rangeActive) $("status").textContent += " · comments not loaded (tick Including comments, or open a row with +)";
+        } else if (rangeActive) {
+          $("status").textContent += " · " + commentTotal() + " comments in range";
+        }
+        // Comment hits can appear anywhere in the list, so rebuild once from the top.
+        if (includeComments && !commentsResult.skipped && !commentsResult.error) seek(query());
+      } catch (err) {
+        if (run !== loadRun) return;
+        if (String((err && err.message) || err).includes("LAYOUT_NOT_PERDAY")) {
+          historyLoading = false;
+          finish();
+          await loadLazy();                       // layout changed under us: start over
+          return;
+        }
+        throw err;
+      } finally {
+        if (run === loadRun) historyLoading = false;
+        finish();
+      }
+    }
+
     let loadRun = 0;
     async function loadLazy() {
+    console.log("vul: loadLazy() is called");
       const run = ++loadRun;
+      historyLoading = false;
       const range = currentRangeMs();
       const rangeActive = range.fromMs != null || range.tillMs != null;
       rows = [];
@@ -900,6 +1050,13 @@ function videoIdFromStoredUrl2(url) {
         $("status").textContent = "Wrong page: open explorer from the extension popup, not a file:// path.";
       }
       try {
+        let layout = "perRecord";
+        try { layout = await getRecordsLayout(); } catch (_) {}
+        if (run !== loadRun) return;
+        if (layout === "perDay") {
+          await loadHistoryProgressive(run, range, rangeActive);
+          return;
+        }
         // With a date range, query only matching records and comments from the
         // outset. Do not first fetch PAGE newest records outside that range.
         if (rangeActive) {
@@ -950,7 +1107,8 @@ function videoIdFromStoredUrl2(url) {
 
         // No range: preserve the original startup behavior (recent page first,
         // then complete history and complete comments index).
-        const recent = await getRecent(PAGE);
+        //const recent = await getRecent(PAGE);
+        const recent = await getRecent(2000);
         if (run !== loadRun) return;
         rows = recent;
         seek($("q").value.trim().toLowerCase());
@@ -959,7 +1117,7 @@ function videoIdFromStoredUrl2(url) {
           ? (shown + " of " + matched.length + " recent rows shown · loading full history…")
           : "Checking history…";
 
-        const fullLoad = getAll();
+        //const fullLoad = getAll();
         const commentsLoad = !includeComments
           ? (resetCommentsState(), Promise.resolve())
           : startCommentsLoad({ fromMs: null, tillMs: null }, run).catch((err) => {
@@ -1439,6 +1597,7 @@ if (saveTitle) {
       $(clearId).addEventListener("click", () => { text.value = ""; picker.value = ""; applyDateRange(); });
     }
     $("showNonHitItems").addEventListener("change", () => seek($("q").value.trim().toLowerCase()));
+    $("clearTp").addEventListener("click", () => seek($("q").value.trim().toLowerCase()));
 
     // ---- Time point: binary-search the nearest record and jump to it ----
     function rowTimeMs(r) {
@@ -1471,7 +1630,8 @@ if (saveTitle) {
     // all = false: search only the rows shown now.
     // all = true : ignore the search (turn on "Also display non-hit items"),
     //              then also open the comments of the record found.
-    function goToTimePoint(all) {
+    async function goToTimePoint(all) {
+      await waitForHistory();
       const raw = $("timePointInput").value.trim();
       const target = parseRangeDateTime(raw);
       if (!Number.isFinite(target)) {
@@ -1919,15 +2079,9 @@ if (saveTitle) {
       await refreshLayoutStatus();
     };
     void refreshLayoutStatus();
+
     $("exportBtn").onclick = async () => {
-      const blob = new Blob([JSON.stringify(await getAll(), null, 2)], { type: "application/json" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "visit-comment-log.json";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    };
-    if (0) $("exportBtn").onclick = async () => {
+      await waitForHistory();
       // getAll() continues to enforce the existing From–Till calendar range.
       const rangeRows = await getAll();
       const limit = readNewestPerUrlDayLimit();
