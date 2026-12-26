@@ -1,5 +1,7 @@
  # Visit URL Logger 
 
+QUICK NOTE:  in init phase of this extension , it will load only the first 2400 items , ctrl+8 , or a manual search  , will load the remaining , in the from-to calendar range. 
+
 **Purpose:** Record browsing history, organize YouTube visits, extract YouTube comments and uploader posts, and search, review, export, or import the collected data.
 
 ## 1. Install and open

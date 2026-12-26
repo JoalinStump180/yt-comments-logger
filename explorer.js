@@ -8,6 +8,25 @@ const DEFAULT_COMMENT_HASH_POLICY = [
   "end"
 ].join("\n");
 const $ = (id) => document.getElementById(id);
+
+
+
+
+document.addEventListener("keydown", (e) => {
+  if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
+  if (e.code !== "Digit8" && e.code !== "Numpad8") return;
+  e.preventDefault();               // stop the browser's "go to tab 8"
+  if (e.repeat) return;
+  console.log("vul: Ctrl+8, starting big load");
+  loadAll();
+});
+
+
+
+
+
+
+
     let rows = [];
     let diagnosticRows = [];
     let diagnosticLoggingEnabled = true;
@@ -189,8 +208,8 @@ function videoIdFromStoredUrl2(url) {
       }
     }
 
-    const PAGE = 80;
-    const SEEK_CHUNK = 800;
+    const PAGE = 20;   // first page size; also the render step
+    const SEEK_CHUNK = 400;
     let matched = [];
     let shown = 0;
     let seekToken = 0;
@@ -1071,7 +1090,7 @@ function videoIdFromStoredUrl2(url) {
           
           
           
-                  const recent = await getRecent(PAGE);
+                  const recent = await getRecent(2400);
         if (run !== loadRun) return;
         rows = recent;
         seek($("q").value.trim().toLowerCase());
@@ -1140,8 +1159,64 @@ function videoIdFromStoredUrl2(url) {
       }
     }
 
+    // ---- Lazy history: first PAGE records now, older ones on the first search ----
+    let allPromise = null;
+    const curQ = () => $("q").value.trim().toLowerCase();
+
     async function refresh() {
-      await loadLazy();
+      const range = currentRangeMs();
+      allPromise = null;
+      const run = ++loadRun;
+      historyLoading = false;
+      resetCommentsState();
+      try {
+        const recent = (range.fromMs != null || range.tillMs != null)
+          ? await getRecentInRange(range, 2400)
+          : await getRecent(2400);
+        if (includeComments) await ensureCommentsLoaded();
+        if (run !== loadRun) return;
+        rows = recent;
+        seek(curQ());
+        if (curQ()) loadAll();
+      } catch (err) {
+        if (run === loadRun) $("status").textContent = "Load error: " + err;
+      }
+    }
+
+    // Newest `limit` records inside From-Till, without reading the whole range.
+    async function getRecentInRange(range, limit) {
+      const newestFirst = (a, b) => recordTimestampForDailyLimit(b) - recordTimestampForDailyLimit(a);
+      if (await getRecordsLayout() === "perDay") {
+        const piece = await recordsReadPiece(range, null, limit);   // whole days
+        return piece.rows.sort(newestFirst).slice(0, limit);
+      }
+      return recordsGetRecent(limit, range);
+    }
+
+    // Read only records at or before the oldest one already loaded, then append.
+    function loadAll() {
+      if (allPromise || !rows.length) return;
+      const run = loadRun;
+      allPromise = (async () => {
+        $("status").textContent = "Loading older history…";
+        const oldest = recordTimestampForDailyLimit(rows[rows.length - 1]);
+        const older = await recordsGetAll({ fromMs: currentRangeMs().fromMs, tillMs: oldest });
+        if (includeComments) await ensureCommentsLoaded();
+        if (run !== loadRun) return;
+        const seen = new Set(rows.map((r) => r.id));
+        const extra = older
+          .filter((r) => !seen.has(r.id))
+          .sort((a, b) => recordTimestampForDailyLimit(b) - recordTimestampForDailyLimit(a));
+        rows = rows.concat(extra);
+        keepViewOnce = true;                        // don't reset the table
+        try { seek(curQ()); } finally { keepViewOnce = false; }
+        rebuildNavigationHitRows();
+        $("status").textContent = shown + " of " + matched.length + " shown";
+      })().catch((err) => {
+        if (run !== loadRun) return;
+        allPromise = null;                          // allow a retry
+        $("status").textContent = "Load error: " + err;
+      });
     }
 
     function visibleCommentKeys() {
@@ -1770,7 +1845,11 @@ if (saveTitle) {
     let searchTimer = null;
     $("q").addEventListener("input", () => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => seek($("q").value.trim().toLowerCase()), 800);
+      searchTimer = setTimeout(async () => {
+        if (includeComments) await ensureCommentsLoaded();
+        seek(curQ());
+        loadAll();
+      }, 800);
     });
     // Save a completed pattern on Enter or when the search box loses focus,
     // rather than saving every intermediate keystroke as a separate pattern.
@@ -1783,6 +1862,7 @@ if (saveTitle) {
       if (!pattern) return;
       $("q").value = pattern;
       seek(pattern.trim().toLowerCase());
+      loadAll();
       rememberSearchPattern(pattern);
       recentSearchesSelect.value = "";
       recentSearchesSelect.options[0].textContent = `Recent searches (${recentSearchPatterns.length}/${MAX_RECENT_SEARCHES})`;
@@ -2441,37 +2521,73 @@ if (saveTitle) {
       await refresh();
     })();
 
-// Tab 3: show/hide remaining top-pane elements
+// Tab 3: show/hide individual UI elements
 (function buildTab3Toggles() {
   const panel = document.getElementById("tab3Toggles");
   if (!panel) return;
+  const byIds = (...ids) => ids.map((id) => "#" + id).join(", ");
+  // [storage key, checkbox text, CSS selector]. A "-" key starts a group title.
   const targets = [
-    { id: "q", name: "Search box" },
-    { id: "recentSearches", name: "Recent searches" },
-    { id: "seek", name: "Seek" },
-    { id: "hitNavigationRow", name: "Hit navigation / date range" }
+    ["-", "Search row"],
+    ["path", "Path text", ".toolbar-search-row .path"],
+    ["q", "Search box", "#q"],
+    ["searchOperator", "AND/OR", "#searchOperator"],
+    ["recentSearches", "Recent searches", "#recentSearches"],
+    ["seek", "Seek", "#seek"],
+    ["-", "Keyword row"],
+    ["navKeywordRow", "Whole keyword row", "#navKeywordRow"],
+    ["navTitle", "Row title", "#navKeywordRow > strong"],
+    ["navKeywords", "Keyword boxes", "#navKeywords"],
+    ["navHitPosition", "Nav hit count", "#navHitPosition"],
+    ["-", "Hit row"],
+    ["hitNavigationRow", "Whole hit row", "#hitNavigationRow"],
+    ["nonHit", "Non-hit items box", "label:has(> #showNonHitItems)"],
+    ["prevHit", "Prev Hit", "#prevHitBtn"],
+    ["nextHit", "Next Hit", "#nextHitBtn"],
+    ["hitPosition", "Hit position", "#hitPosition"],
+    ["hitSlider", "Hit slider", "#hitSlider"],
+    ["lazyNonHit", "Lazy-render box", "label:has(> #lazyNoHitItems)"],
+    ["-", "Date controls"],
+    ["from", "From", 'label[for="fromDateText"], ' + byIds("fromDateText", "fromDatePickerBtn", "clearFromDate")],
+    ["till", "Till", 'label[for="tillDateText"], ' + byIds("tillDateText", "tillDatePickerBtn", "clearTillDate")],
+    ["timePoint", "Time point", 'label[for="timePointInput"], ' + byIds("timePointInput", "clearTp")],
+    ["goBtn", "Go", "#goTimePointBtn"],
+    ["goAllBtn", "Go All", "#goTimePointAllBtn"],
+    ["-", "Other"],
+    ["preview", "Preview pane", ".preview"],
+    ["statusBar", "Status bar", ".status"]
   ];
-  const keys = targets.map(t => "uiHide_" + t.id);
+  const style = document.createElement("style");
+  style.textContent = ".ui-off { display: none !important; }";
+  document.head.appendChild(style);
+
+  const keys = targets.filter((t) => t[0] !== "-").map((t) => "uiHide_" + t[0]);
   chrome.storage.local.get(keys, function (bag) {
-    targets.forEach(function (t) {
-      const el = document.getElementById(t.id);
-      if (!el) return;
-      const hidden = bag["uiHide_" + t.id] === true;
-      el.style.display = hidden ? "none" : "";
+    for (const [key, name, sel] of targets) {
+      if (key === "-") {
+        const title = document.createElement("strong");
+        title.style.display = "block";
+        title.textContent = name;
+        panel.appendChild(title);
+        continue;
+      }
+      const els = document.querySelectorAll(sel);
+      if (!els.length) continue;
+      const apply = (hidden) => els.forEach((el) => el.classList.toggle("ui-off", hidden));
+      const hidden = bag["uiHide_" + key] === true;
+      apply(hidden);
       const label = document.createElement("label");
+      label.style.display = "block";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = !hidden;
       cb.addEventListener("change", function () {
-        el.style.display = cb.checked ? "" : "none";
-        const rec = {};
-        rec["uiHide_" + t.id] = !cb.checked;
-        chrome.storage.local.set(rec);
+        apply(!cb.checked);
+        chrome.storage.local.set({ ["uiHide_" + key]: !cb.checked });
       });
-      label.appendChild(cb);
-      label.appendChild(document.createTextNode(" " + t.name));
+      label.append(cb, " " + name);
       panel.appendChild(label);
-    });
+    }
   });
 })();
 

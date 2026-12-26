@@ -311,16 +311,24 @@ async function recordsReadPiece(range, state, maxRows) {
 }
 
 // The newest `limit` records (newest first).
-async function recordsGetRecent(limit) {
+async function recordsGetRecent(limit, range) {
   return recTx("readonly", (ctx) => {
     const out = [];
     if (!ctx.perDay) {
-      const req = ctx.old.index("byCreatedAt").openCursor(null, "prev");
+      // Find the limit-th newest key, then read that span with one getAll().
+      // `range` ({fromMs, tillMs}) applies to this layout only.
+      const fromMs = range && Number.isFinite(range.fromMs) ? range.fromMs : null;
+      const tillMs = range && Number.isFinite(range.tillMs) ? range.tillMs : null;
+      const idx = ctx.old.index("byCreatedAt");
+      const key = createdAtRange(fromMs, tillMs);
+      const req = idx.openKeyCursor(key, "prev");
+      let jumped = false;
       req.onsuccess = () => {
         const c = req.result;
-        if (!c || out.length >= limit) { ctx.result = out; return; }
-        out.push(c.value);
-        c.continue();
+        if (c && !jumped && limit > 1) { jumped = true; c.advance(limit - 1); return; }
+        // c == null means there are fewer than `limit` records: read them all.
+        const all = idx.getAll(c ? createdAtRange(c.key, tillMs) : key);
+        all.onsuccess = () => { ctx.result = all.result.reverse().slice(0, limit); };
       };
       return;
     }
