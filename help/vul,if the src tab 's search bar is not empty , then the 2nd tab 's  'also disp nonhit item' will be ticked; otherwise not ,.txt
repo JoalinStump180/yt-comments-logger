@@ -1,0 +1,18 @@
+hi, there is an weird problem of chrome ,if i open a new tab of vul , by 'tab duplicate' (no by ctrl+click a bookmark of extension://.../explorer.htm), then in this case ,if the src tab 's search bar is not empty , then the 2nd tab 's  'also disp nonhit item' will be ticked; otherwise not , ---why  ?
+
+Working out why form values are restored on tab duplicate.
+
+I'll check how the code sets that checkbox and the search box.
+
+Most likely it's Chrome's form-state restore. Duplicating a tab copies its history entry, including the state of form controls, much as going Back does. Opening the bookmark creates a fresh entry, so every control starts from the HTML default.
+
+That would carry a ticked "Also display non-hit items" into the copy. Your #q box has autocomplete="off", which opts out of restoring, but the checkbox doesn't.
+
+Why it depends on the search box is less certain. I found only one place where the code ticks that box by itself: Go All, and only when the search box isn't empty. So check whether the box is already ticked in the source tab. If it is, the copy is just inheriting it. If it isn't, my explanation is incomplete.
+
+To stop it, add autocomplete="off" to the checkbox in explorer.html:
+
+html
+<input type="checkbox" id="showNonHitItems" autocomplete="off" />
+
+The copy should then always start unticked. Other checkboxes without this attribute can be inherited the same way. Setting .checked = false at the top of the script may not be enough, because Chrome can restore the state after your script has run.

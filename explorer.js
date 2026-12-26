@@ -10,6 +10,10 @@ const DEFAULT_COMMENT_HASH_POLICY = [
 
 
 
+
+
+
+
 document.addEventListener("keydown", (e) => {
   if (!e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
   if (e.code !== "Digit8" && e.code !== "Numpad8") return;
@@ -18,7 +22,6 @@ document.addEventListener("keydown", (e) => {
   console.log("vul: Ctrl+8, starting big load");
   loadAll();
 });
-
 
 
 
@@ -205,8 +208,8 @@ function videoIdFromStoredUrl2(url) {
       }
     }
 
-    const PAGE = 100;   // first page size; also the render step
-    const SEEK_CHUNK = 400;
+    const PAGE = 50;   // first page size; also the render step
+    const SEEK_CHUNK = 100;
     let matched = [];
     let shown = 0;
     let seekToken = 0;
@@ -229,7 +232,9 @@ function videoIdFromStoredUrl2(url) {
         let quoted = false;
         if (m[2] != null) {
           negative = m[1] === "-";
-          text = m[2].trim();
+          text = m[2];
+          // "    apple banana    " will not be trimed.   jcxn
+          //text = m[2].trim();
           quoted = true;
         } else {
           const raw = m[3];
@@ -592,9 +597,7 @@ function videoIdFromStoredUrl2(url) {
       const isSearchHit = !!q && matchRow(r, q);
       const shownTitle = String(r.customTitle || r.title || "");
       const canEditTitle = filter !== "diagnostic";
-      const titleCell2 = canEditTitle && editingTitleId === r.id
-        ? `<div class="title-editor"><textarea class="title-edit-input" data-title-id="${r.id}" rows="3">${esc(shownTitle)}</textarea><div class="title-edit-actions"><button type="button" class="title-save" data-title-id="${r.id}">Save</button><button type="button" class="title-cancel" data-title-id="${r.id}">Cancel</button></div></div>`
-        : `${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">✎</button>` : ""}<span class="title-text">${highlightSearchText(shownTitle, q)}</span>`;
+ 
         
           
           
@@ -603,7 +606,7 @@ function videoIdFromStoredUrl2(url) {
       : "";
     const titleCell = canEditTitle && editingTitleId === r.id
       ? `<div class="title-editor"><textarea class="title-edit-input" data-title-id="${r.id}" rows="3">${esc(shownTitle)}</textarea><div class="title-edit-actions"><button type="button" class="title-save" data-title-id="${r.id}">Save</button><button type="button" class="title-cancel" data-title-id="${r.id}">Cancel</button></div></div>`
-      : `<span class="title-text">${esc(shownTitle)}</span>${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">?</button>` : ""}${openTabBtn}`;
+      : `${canEditTitle ? ` <button type="button" class="title-edit-btn" data-title-id="${r.id}" title="Edit title" aria-label="Edit title">✎</button>` : ""}${openTabBtn}   <span class="title-text">${highlightSearchText(shownTitle, q)}</span>`;
         
         
         
@@ -1168,8 +1171,8 @@ function videoIdFromStoredUrl2(url) {
       resetCommentsState();
       try {
         const recent = (range.fromMs != null || range.tillMs != null)
-          ? await getRecentInRange(range, PAGE)
-          : await getRecent(PAGE);
+          ? await getRecentInRange(range, 2200)
+          : await getRecent(2200);
         if (includeComments) await ensureCommentsLoaded();
         if (run !== loadRun) return;
         rows = recent;
@@ -1190,7 +1193,7 @@ function videoIdFromStoredUrl2(url) {
       return recordsGetRecent(limit, range);
     }
 
-    const CHUNK_SIZE = 500;   // records per background read (per-record layout)
+    const CHUNK_SIZE = 5000;   // records per background read (per-record layout)
     const QUIET_MS = 800;     // required pause in user activity before each read
 
     async function waitQuiet() {
@@ -2553,37 +2556,73 @@ if (saveTitle) {
       await refresh();
     })();
 
-// Tab 3: show/hide remaining top-pane elements
+// Tab 3: show/hide individual UI elements
 (function buildTab3Toggles() {
   const panel = document.getElementById("tab3Toggles");
   if (!panel) return;
+  const byIds = (...ids) => ids.map((id) => "#" + id).join(", ");
+  // [storage key, checkbox text, CSS selector]. A "-" key starts a group title.
   const targets = [
-    { id: "q", name: "Search box" },
-    { id: "recentSearches", name: "Recent searches" },
-    { id: "seek", name: "Seek" },
-    { id: "hitNavigationRow", name: "Hit navigation / date range" }
+    ["-", "Search row"],
+    ["path", "Path text", ".toolbar-search-row .path"],
+    ["q", "Search box", "#q"],
+    ["searchOperator", "AND/OR", "#searchOperator"],
+    ["recentSearches", "Recent searches", "#recentSearches"],
+    ["seek", "Seek", "#seek"],
+    ["-", "Keyword row"],
+    ["navKeywordRow", "Whole keyword row", "#navKeywordRow"],
+    ["navTitle", "Row title", "#navKeywordRow > strong"],
+    ["navKeywords", "Keyword boxes", "#navKeywords"],
+    ["navHitPosition", "Nav hit count", "#navHitPosition"],
+    ["-", "Hit row"],
+    ["hitNavigationRow", "Whole hit row", "#hitNavigationRow"],
+    ["nonHit", "Non-hit items box", "label:has(> #showNonHitItems)"],
+    ["prevHit", "Prev Hit", "#prevHitBtn"],
+    ["nextHit", "Next Hit", "#nextHitBtn"],
+    ["hitPosition", "Hit position", "#hitPosition"],
+    ["hitSlider", "Hit slider", "#hitSlider"],
+    ["lazyNonHit", "Lazy-render box", "label:has(> #lazyNoHitItems)"],
+    ["-", "Date controls"],
+    ["from", "From", 'label[for="fromDateText"], ' + byIds("fromDateText", "fromDatePickerBtn", "clearFromDate")],
+    ["till", "Till", 'label[for="tillDateText"], ' + byIds("tillDateText", "tillDatePickerBtn", "clearTillDate")],
+    ["timePoint", "Time point", 'label[for="timePointInput"], ' + byIds("timePointInput", "clearTp")],
+    ["goBtn", "Go", "#goTimePointBtn"],
+    ["goAllBtn", "Go All", "#goTimePointAllBtn"],
+    ["-", "Other"],
+    ["preview", "Preview pane", ".preview"],
+    ["statusBar", "Status bar", ".status"]
   ];
-  const keys = targets.map(t => "uiHide_" + t.id);
+  const style = document.createElement("style");
+  style.textContent = ".ui-off { display: none !important; }";
+  document.head.appendChild(style);
+
+  const keys = targets.filter((t) => t[0] !== "-").map((t) => "uiHide_" + t[0]);
   chrome.storage.local.get(keys, function (bag) {
-    targets.forEach(function (t) {
-      const el = document.getElementById(t.id);
-      if (!el) return;
-      const hidden = bag["uiHide_" + t.id] === true;
-      el.style.display = hidden ? "none" : "";
+    for (const [key, name, sel] of targets) {
+      if (key === "-") {
+        const title = document.createElement("strong");
+        title.style.display = "block";
+        title.textContent = name;
+        panel.appendChild(title);
+        continue;
+      }
+      const els = document.querySelectorAll(sel);
+      if (!els.length) continue;
+      const apply = (hidden) => els.forEach((el) => el.classList.toggle("ui-off", hidden));
+      const hidden = bag["uiHide_" + key] === true;
+      apply(hidden);
       const label = document.createElement("label");
+      label.style.display = "block";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = !hidden;
       cb.addEventListener("change", function () {
-        el.style.display = cb.checked ? "" : "none";
-        const rec = {};
-        rec["uiHide_" + t.id] = !cb.checked;
-        chrome.storage.local.set(rec);
+        apply(!cb.checked);
+        chrome.storage.local.set({ ["uiHide_" + key]: !cb.checked });
       });
-      label.appendChild(cb);
-      label.appendChild(document.createTextNode(" " + t.name));
+      label.append(cb, " " + name);
       panel.appendChild(label);
-    });
+    }
   });
 })();
 

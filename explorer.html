@@ -253,7 +253,7 @@
     <!-- controls moved to Tab 2; file input kept hidden here -->
     <input id="fileInput" type="file" accept="application/json" hidden />
     <div class="toolbar-row toolbar-hit-row" id="hitNavigationRow">
-      <label title="Show records that do not match the current search, while keeping matching records highlighted"><input type="checkbox" id="showNonHitItems" /> Also display non-hit items</label>
+      <label title="Show records that do not match the current search, while keeping matching records highlighted"><input type="checkbox" id="showNonHitItems" autocomplete="off" /> Also display non-hit items</label>
       <button type="button" id="prevHitBtn" title="Go to previous record matching any checked keyword in the second bar">Prev Hit</button>
       <button type="button" id="nextHitBtn" title="Go to next record matching any checked keyword in the second bar">Next Hit</button>
       <span class="hit-position" id="hitPosition" aria-live="polite">0 / 0 hits</span>
