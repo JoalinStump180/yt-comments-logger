@@ -7,8 +7,6 @@ const DEFAULT_COMMENT_HASH_POLICY = [
   "  .comment;ti:\"User Said:\";ti:\"Chatgpt Said:\"",
   "end"
 ].join("\n");
-const $ = (id) => document.getElementById(id);
-
 
 
 
@@ -25,8 +23,7 @@ document.addEventListener("keydown", (e) => {
 
 
 
-
-
+const $ = (id) => document.getElementById(id);
     let rows = [];
     let diagnosticRows = [];
     let diagnosticLoggingEnabled = true;
@@ -208,7 +205,7 @@ function videoIdFromStoredUrl2(url) {
       }
     }
 
-    const PAGE = 20;   // first page size; also the render step
+    const PAGE = 100;   // first page size; also the render step
     const SEEK_CHUNK = 400;
     let matched = [];
     let shown = 0;
@@ -1090,7 +1087,7 @@ function videoIdFromStoredUrl2(url) {
           
           
           
-                  const recent = await getRecent(2400);
+                  const recent = await getRecent(PAGE);
         if (run !== loadRun) return;
         rows = recent;
         seek($("q").value.trim().toLowerCase());
@@ -1171,8 +1168,8 @@ function videoIdFromStoredUrl2(url) {
       resetCommentsState();
       try {
         const recent = (range.fromMs != null || range.tillMs != null)
-          ? await getRecentInRange(range, 2400)
-          : await getRecent(2400);
+          ? await getRecentInRange(range, PAGE)
+          : await getRecent(PAGE);
         if (includeComments) await ensureCommentsLoaded();
         if (run !== loadRun) return;
         rows = recent;
@@ -1193,25 +1190,60 @@ function videoIdFromStoredUrl2(url) {
       return recordsGetRecent(limit, range);
     }
 
-    // Read only records at or before the oldest one already loaded, then append.
+    const CHUNK_SIZE = 500;   // records per background read (per-record layout)
+    const QUIET_MS = 800;     // required pause in user activity before each read
+
+    async function waitQuiet() {
+      let left;
+      while ((left = QUIET_MS - (performance.now() - lastUserActivity)) > 0) await sleep(left);
+    }
+
+    // Append records not yet loaded, without resetting the table.
+    function appendOlder(list, seen) {
+      const extra = list
+        .filter((r) => !seen.has(r.id))
+        .sort((a, b) => recordTimestampForDailyLimit(b) - recordTimestampForDailyLimit(a));
+      if (!extra.length) return;
+      for (const r of extra) seen.add(r.id);
+      rows = rows.concat(extra);
+      // Keep the view only if the table was drawn for the current query.
+      keepViewOnce = curQ() === lastFoldQuery;
+      try { seek(curQ()); } finally { keepViewOnce = false; }
+      rebuildNavigationHitRows();
+    }
+
+    // Read only records at or before the oldest one already loaded.
     function loadAll() {
       if (allPromise || !rows.length) return;
       const run = loadRun;
       allPromise = (async () => {
-        $("status").textContent = "Loading older history…";
-        const oldest = recordTimestampForDailyLimit(rows[rows.length - 1]);
-        const older = await recordsGetAll({ fromMs: currentRangeMs().fromMs, tillMs: oldest });
-        if (includeComments) await ensureCommentsLoaded();
-        if (run !== loadRun) return;
+        const { fromMs } = currentRangeMs();
         const seen = new Set(rows.map((r) => r.id));
-        const extra = older
-          .filter((r) => !seen.has(r.id))
-          .sort((a, b) => recordTimestampForDailyLimit(b) - recordTimestampForDailyLimit(a));
-        rows = rows.concat(extra);
-        keepViewOnce = true;                        // don't reset the table
-        try { seek(curQ()); } finally { keepViewOnce = false; }
-        rebuildNavigationHitRows();
-        $("status").textContent = shown + " of " + matched.length + " shown";
+        let tillMs = recordTimestampForDailyLimit(rows[rows.length - 1]);
+        let tillOpen = false;                       // first chunk includes the boundary
+        if (!Number.isFinite(tillMs)) tillMs = null;
+        if (includeComments) await ensureCommentsLoaded();
+        for (;;) {
+          if (run !== loadRun) return;
+          $("status").textContent = shown + " of " + matched.length + " shown · loading older… " + rows.length + " loaded";
+          await waitQuiet();
+          if (run !== loadRun) return;
+          console.log("vul: no activity for", QUIET_MS, "ms, loading next", CHUNK_SIZE);
+          const chunk = await recordsGetChunk(fromMs, tillMs, tillOpen, CHUNK_SIZE);
+          if (run !== loadRun) return;
+          if (!chunk) {                             // per-day layout: one read, as before
+            const older = await recordsGetAll({ fromMs, tillMs });
+            if (run !== loadRun) return;
+            appendOlder(older, seen);
+            break;
+          }
+          appendOlder(chunk.list, seen);
+          if (chunk.lastKey == null) break;
+          tillMs = chunk.lastKey;
+          tillOpen = true;
+        }
+        console.log("vul: history loaded,", rows.length, "records");
+        $("status").textContent = shown + " of " + matched.length + " shown · loaded " + rows.length;
       })().catch((err) => {
         if (run !== loadRun) return;
         allPromise = null;                          // allow a retry
@@ -2521,73 +2553,37 @@ if (saveTitle) {
       await refresh();
     })();
 
-// Tab 3: show/hide individual UI elements
+// Tab 3: show/hide remaining top-pane elements
 (function buildTab3Toggles() {
   const panel = document.getElementById("tab3Toggles");
   if (!panel) return;
-  const byIds = (...ids) => ids.map((id) => "#" + id).join(", ");
-  // [storage key, checkbox text, CSS selector]. A "-" key starts a group title.
   const targets = [
-    ["-", "Search row"],
-    ["path", "Path text", ".toolbar-search-row .path"],
-    ["q", "Search box", "#q"],
-    ["searchOperator", "AND/OR", "#searchOperator"],
-    ["recentSearches", "Recent searches", "#recentSearches"],
-    ["seek", "Seek", "#seek"],
-    ["-", "Keyword row"],
-    ["navKeywordRow", "Whole keyword row", "#navKeywordRow"],
-    ["navTitle", "Row title", "#navKeywordRow > strong"],
-    ["navKeywords", "Keyword boxes", "#navKeywords"],
-    ["navHitPosition", "Nav hit count", "#navHitPosition"],
-    ["-", "Hit row"],
-    ["hitNavigationRow", "Whole hit row", "#hitNavigationRow"],
-    ["nonHit", "Non-hit items box", "label:has(> #showNonHitItems)"],
-    ["prevHit", "Prev Hit", "#prevHitBtn"],
-    ["nextHit", "Next Hit", "#nextHitBtn"],
-    ["hitPosition", "Hit position", "#hitPosition"],
-    ["hitSlider", "Hit slider", "#hitSlider"],
-    ["lazyNonHit", "Lazy-render box", "label:has(> #lazyNoHitItems)"],
-    ["-", "Date controls"],
-    ["from", "From", 'label[for="fromDateText"], ' + byIds("fromDateText", "fromDatePickerBtn", "clearFromDate")],
-    ["till", "Till", 'label[for="tillDateText"], ' + byIds("tillDateText", "tillDatePickerBtn", "clearTillDate")],
-    ["timePoint", "Time point", 'label[for="timePointInput"], ' + byIds("timePointInput", "clearTp")],
-    ["goBtn", "Go", "#goTimePointBtn"],
-    ["goAllBtn", "Go All", "#goTimePointAllBtn"],
-    ["-", "Other"],
-    ["preview", "Preview pane", ".preview"],
-    ["statusBar", "Status bar", ".status"]
+    { id: "q", name: "Search box" },
+    { id: "recentSearches", name: "Recent searches" },
+    { id: "seek", name: "Seek" },
+    { id: "hitNavigationRow", name: "Hit navigation / date range" }
   ];
-  const style = document.createElement("style");
-  style.textContent = ".ui-off { display: none !important; }";
-  document.head.appendChild(style);
-
-  const keys = targets.filter((t) => t[0] !== "-").map((t) => "uiHide_" + t[0]);
+  const keys = targets.map(t => "uiHide_" + t.id);
   chrome.storage.local.get(keys, function (bag) {
-    for (const [key, name, sel] of targets) {
-      if (key === "-") {
-        const title = document.createElement("strong");
-        title.style.display = "block";
-        title.textContent = name;
-        panel.appendChild(title);
-        continue;
-      }
-      const els = document.querySelectorAll(sel);
-      if (!els.length) continue;
-      const apply = (hidden) => els.forEach((el) => el.classList.toggle("ui-off", hidden));
-      const hidden = bag["uiHide_" + key] === true;
-      apply(hidden);
+    targets.forEach(function (t) {
+      const el = document.getElementById(t.id);
+      if (!el) return;
+      const hidden = bag["uiHide_" + t.id] === true;
+      el.style.display = hidden ? "none" : "";
       const label = document.createElement("label");
-      label.style.display = "block";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = !hidden;
       cb.addEventListener("change", function () {
-        apply(!cb.checked);
-        chrome.storage.local.set({ ["uiHide_" + key]: !cb.checked });
+        el.style.display = cb.checked ? "" : "none";
+        const rec = {};
+        rec["uiHide_" + t.id] = !cb.checked;
+        chrome.storage.local.set(rec);
       });
-      label.append(cb, " " + name);
+      label.appendChild(cb);
+      label.appendChild(document.createTextNode(" " + t.name));
       panel.appendChild(label);
-    }
+    });
   });
 })();
 

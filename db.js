@@ -346,6 +346,34 @@ async function recordsGetRecent(limit, range) {
   });
 }
 
+// Per-record layout only: the next `size` records going back from tillMs
+// (more if several share the last timestamp). Resolves { list, lastKey };
+// lastKey is null when nothing older remains. Resolves null for per-day.
+async function recordsGetChunk(fromMs, tillMs, tillOpen, size) {
+  const rangeFrom = (lo) => {
+    if (lo != null && tillMs != null) return IDBKeyRange.bound(lo, tillMs, false, tillOpen);
+    if (lo != null) return IDBKeyRange.lowerBound(lo);
+    return tillMs != null ? IDBKeyRange.upperBound(tillMs, tillOpen) : null;
+  };
+  return recTx("readonly", (ctx) => {
+    if (ctx.perDay) { ctx.result = null; return; }
+    if (fromMs != null && tillMs != null && (tillMs < fromMs || (tillOpen && tillMs === fromMs))) {
+      ctx.result = { list: [], lastKey: null };
+      return;
+    }
+    const idx = ctx.old.index("byCreatedAt");
+    const key = rangeFrom(fromMs);
+    const req = idx.openKeyCursor(key, "prev");
+    let jumped = false;
+    req.onsuccess = () => {
+      const c = req.result;
+      if (c && !jumped && size > 1) { jumped = true; c.advance(size - 1); return; }
+      const all = idx.getAll(c ? rangeFrom(c.key) : key);
+      all.onsuccess = () => { ctx.result = { list: all.result, lastKey: c ? c.key : null }; };
+    };
+  });
+}
+
 // Change one record in place: fn(row) edits the row object. Resolves true if found.
 async function recordMutate(id, fn) {
   return recTx("readwrite", (ctx) => {
