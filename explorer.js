@@ -940,7 +940,7 @@ function videoIdFromStoredUrl2(url) {
        console.log("[vul:] nextTick() is called at", Date.now()/1000000);
       const started = performance.now();
       //await new Promise((resolve) => setTimeout(resolve, 0));
-      await new Promise((resolve) => setTimeout(resolve, 4000));
+      await new Promise((resolve) => setTimeout(resolve, 100));
       for (;;) {
         const now = performance.now();
         const quietFor = now - lastUserActivity;
@@ -1014,8 +1014,8 @@ function videoIdFromStoredUrl2(url) {
           if (piece.done) break;
           $("status").textContent = shown + " of " + matched.length + " shown · loading history… " + rows.length + " rows so far";
           //budget = Math.min(20000, Math.max(budget, rows.length));
-          budget = Math.min(200, Math.max(budget, rows.length));
-          console.log("vul:  budget 200 is called");
+          budget = Math.min(2000, Math.max(budget, rows.length));
+          console.log("vul:  budget 2000 is called");
           await nextTick();
           if (run !== loadRun) return;
         }
@@ -1706,6 +1706,40 @@ if (saveTitle) {
       text.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); applyDateRange(); } });
       $(clearId).addEventListener("click", () => { text.value = ""; picker.value = ""; applyDateRange(); });
     }
+    // ---- Prev / Next range: shift From and Till by the interval between them ----
+    // An empty box counts as now.
+    function shiftRange(direction) {
+      const now = Date.now();
+      const read = (id) => {
+        const raw = $(id).value.trim();
+        return raw ? parseRangeDateTime(raw) : now;
+      };
+      let from = read("fromDateText");
+      let till = read("tillDateText");
+      if (!Number.isFinite(from) || !Number.isFinite(till)) {
+        $("status").textContent = "Enter times like 2026-11-15 12:00.";
+        return;
+      }
+      if (from > till) [from, till] = [till, from];
+      // The boxes hold whole minutes.
+      from = Math.floor(from / 60000) * 60000;
+      till = Math.floor(till / 60000) * 60000;
+      const span = till - from;
+      if (!span) {
+        $("status").textContent = "From and Till are the same, so there is no interval to shift by.";
+        return;
+      }
+      const format = (ms) => {
+        const d = new Date(ms);
+        const p = (n) => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      };
+      $("fromDateText").value = format(from + direction * span);
+      $("tillDateText").value = format(till + direction * span);
+      applyDateRange();
+    }
+    $("prevRangeBtn").addEventListener("click", () => shiftRange(-1));
+    $("nextRangeBtn").addEventListener("click", () => shiftRange(1));
     $("showNonHitItems").addEventListener("change", () => seek($("q").value.trim().toLowerCase()));
     $("clearTp").addEventListener("click", () => seek($("q").value.trim().toLowerCase()));
 
@@ -2585,6 +2619,7 @@ if (saveTitle) {
     ["-", "Date controls"],
     ["from", "From", 'label[for="fromDateText"], ' + byIds("fromDateText", "fromDatePickerBtn", "clearFromDate")],
     ["till", "Till", 'label[for="tillDateText"], ' + byIds("tillDateText", "tillDatePickerBtn", "clearTillDate")],
+    ["rangeShift", "Prev/Next range", "#prevRangeBtn, #nextRangeBtn"],
     ["timePoint", "Time point", 'label[for="timePointInput"], ' + byIds("timePointInput", "clearTp")],
     ["goBtn", "Go", "#goTimePointBtn"],
     ["goAllBtn", "Go All", "#goTimePointAllBtn"],

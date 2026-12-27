@@ -269,6 +269,10 @@
       <button type="button" id="tillDatePickerBtn" title="Choose end date/time">▦</button>
       <input class="range-picker" type="datetime-local" id="tillDatePicker" tabindex="-1" />
       <button type="button" class="range-clear" id="clearTillDate" title="Clear Till">×</button>
+    </div>
+    <div class="toolbar-row toolbar-hit-row" id="rangeShiftRow">
+      <button type="button" id="prevRangeBtn" title="Move From and Till back by their interval (an empty box counts as now)">◀ Prev range</button>
+      <button type="button" id="nextRangeBtn" title="Move From and Till forward by their interval (an empty box counts as now)">Next range ▶</button>
       <label for="timePointInput">Time point</label>
       <input type="text" id="timePointInput" style="width:11em" placeholder="YYYY-MM-DD HH:mm" title="Jump to the record nearest this time. Mouse wheel over the box: ±1 hour. Enter = Go." />
        <button type="button" class="range-clear" id="clearTp" title="Clear Timepoint">×</button>
